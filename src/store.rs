@@ -10,7 +10,7 @@ use telegraph::identity::Name;
 use crate::model::{parts, Model, Spec, Stored};
 
 /// The version of the tables below.
-const VERSION: i64 = 1;
+const VERSION: i64 = 2;
 const TABLES: &str = "
     CREATE TABLE things (
         name TEXT PRIMARY KEY,
@@ -29,6 +29,14 @@ const TABLES: &str = "
     ) STRICT;
     CREATE INDEX changes_of_tenant ON changes (tenant, revision);
 ";
+/// Since version 2.
+const META: &str = "
+    CREATE TABLE meta (
+        -- Tells this database from any other, so that components notice another one.
+        identity TEXT NOT NULL
+    ) STRICT;
+    INSERT INTO meta VALUES (lower(hex(randomblob(16))));
+";
 /// The most changes that are given at once.
 const PAGE: u32 = 100;
 
@@ -37,7 +45,7 @@ pub struct Store(Connection);
 /// One line of the record.
 #[derive(Debug, Serialize)]
 pub struct Change {
-    pub revision: i64,
+    pub revision: u64,
     pub at: String,
     pub who: String,
     pub name: String,
@@ -73,13 +81,15 @@ impl Store {
         // Writing takes the lock, which is then kept.
         let start = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version: i64 = start.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        match version {
-            0 => start.execute_batch(TABLES)?,
-            VERSION => {}
-            _ => {
-                let problem = "it was written by a newer version".into();
-                return Err(rusqlite::Error::ToSqlConversionFailure(problem));
-            }
+        if version > VERSION {
+            let problem = "it was written by a newer version".into();
+            return Err(rusqlite::Error::ToSqlConversionFailure(problem));
+        }
+        if version < 1 {
+            start.execute_batch(TABLES)?;
+        }
+        if version < 2 {
+            start.execute_batch(META)?;
         }
         start.pragma_update(None, "user_version", VERSION)?;
         start.commit()?;
@@ -131,7 +141,7 @@ impl Store {
                 )
                 .map_err(text)?;
             // One more than the highest: no change is ever deleted.
-            let revision = change.last_insert_rowid();
+            let revision = change.last_insert_rowid().unsigned_abs();
             match spec {
                 Some(spec) => {
                     let columns = params![name.as_str(), after, revision];
@@ -152,7 +162,7 @@ impl Store {
     }
 
     /// The changes in a tenant after a revision, oldest first.
-    pub fn changes(&self, tenant: &str, after: i64) -> Result<Vec<Change>, String> {
+    pub fn changes(&self, tenant: &str, after: u64) -> Result<Vec<Change>, String> {
         let some = "SELECT revision, at, who, name, before, after FROM changes
                     WHERE tenant = ?1 AND revision > ?2 ORDER BY revision LIMIT ?3";
         let mut some = self.0.prepare_cached(some).map_err(text)?;
@@ -170,8 +180,22 @@ impl Store {
         all.map_err(text)
     }
 
+    pub fn identity(&self) -> Result<String, String> {
+        let identity = "SELECT identity FROM meta";
+        self.0
+            .query_row(identity, [], |row| row.get(0))
+            .map_err(text)
+    }
+
+    /// Makes this another database, as after restoring a backup: it will use the same numbers again
+    /// for other changes.
+    pub fn renew(&self) -> Result<(), String> {
+        let renew = "UPDATE meta SET identity = lower(hex(randomblob(16)))";
+        self.0.execute(renew, []).map(|_| ()).map_err(text)
+    }
+
     /// The number of the last change.
-    pub fn revision(&self) -> Result<i64, String> {
+    pub fn revision(&self) -> Result<u64, String> {
         let last = "SELECT revision FROM changes ORDER BY revision DESC LIMIT 1";
         let last = self.0.query_row(last, [], |row| row.get(0)).optional();
         Ok(last.map_err(text)?.unwrap_or(0))

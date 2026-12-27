@@ -2,26 +2,24 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use serde::Deserialize;
 use serde_json::{json, Value};
-use telegraph::access::{Access, Ask, Decision};
-use telegraph::identity::{Caller, Name, PublicKey, Refused, Signers};
-use telegraph::live::Live;
+use telegraph::access::{Ask, Decision};
+use telegraph::connection::{Claim, Feed, Times};
+use telegraph::guard::{component, item_id, refused, Entry, Refusals, Rules};
+use telegraph::identity::{Caller, Key, Name, PublicKey, Refused};
 
 use crate::catalog;
-use crate::model::{self, Account, Group, Kind, Model, Refusal, Spec, ADMINS};
+use crate::model::{self, entry, Account, Component, Group, Kind, Model, Refusal, Spec, ADMINS};
 use crate::store::{Edit, Store};
 
 /// Why something is not done.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Problem {
-    /// By whom, what and to what. The reason is for the log and not for the caller.
-    NotAllowed {
-        what: String,
-        reason: String,
-    },
+    /// By whom, what and to what. The reason is only in the log.
+    NotAllowed(String),
     Refused(Refusal),
     /// It is our fault. The reason is for the log.
     Failed(String),
@@ -54,34 +52,134 @@ pub struct State {
     /// Held for the whole of a request, so that nobody changes anything with a permission that was
     /// just taken away.
     all: Mutex<All>,
-    signers: Live<Signers>,
+    /// Shared, so that finding out who is calling does not wait for a change.
+    rules: Arc<Rules>,
     name: Name,
+    /// Signs what is sent to components.
+    key: Arc<Key>,
 }
 
 struct All {
     store: Store,
+    /// Which database this is.
+    identity: String,
     model: Model,
-    access: Access,
+    rules: Arc<Rules>,
+    refusals: Refusals,
+    /// What each connected component should know.
+    feeds: BTreeMap<Name, Fed>,
+    key: Arc<Key>,
+}
+
+struct Fed {
+    /// Such as `roundhouse`.
+    component: String,
+    feed: Feed,
+}
+
+impl Fed {
+    /// Whether this component needs to know this. It learns of policies only if they have actions of
+    /// its own.
+    fn needs(&self, entry: &Entry) -> bool {
+        let Some(policy) = &entry.policy else {
+            return true;
+        };
+        let its_own = |action: &String| {
+            let component = action.split(':').next().unwrap_or_default();
+            catalog::fits(component, &self.component)
+        };
+        policy
+            .statements
+            .iter()
+            .any(|s| s.actions.iter().any(its_own))
+    }
 }
 
 impl All {
     fn change(&mut self, who: &str, edits: Vec<Edit>) -> Result<(), String> {
-        let Self {
-            store,
-            model,
-            access,
-        } = self;
-        // Shown before it is saved, as a policy that cannot be used must not be there.
-        match store.save(model, who, edits, |new| new.show(access, model)) {
-            Ok(new) => self.model = new,
-            Err(problem) => {
-                // Nobody can have asked in between.
-                self.access = Access::default();
-                self.model.show(&self.access, &Model::default())?;
+        let names: Vec<Name> = edits.iter().map(|(name, _)| name.clone()).collect();
+        let (rules, old) = (&self.rules, &self.model);
+        let mut tried = None;
+        let saved = self.store.save(old, who, edits, |new| {
+            tried = Some(new.clone());
+            // Before it is saved, as a policy that cannot be used must not be there.
+            names
+                .iter()
+                .try_for_each(|name| show(rules, name, old, new))
+        });
+        let new = match (saved, tried) {
+            (Ok(new), _) => new,
+            (Err(problem), tried) => {
+                // Those that had changed already go back.
+                for name in tried.iter().flat_map(|_| &names) {
+                    show(rules, name, tried.as_ref().unwrap_or(old), old)?;
+                }
                 return Err(problem);
             }
+        };
+        let old = std::mem::replace(&mut self.model, new);
+        // Each has its own number, and the last one has the highest.
+        let last = self.store.revision()?;
+        let first = last + 1 - u64::try_from(names.len()).unwrap_or(last);
+        for (name, revision) in names.iter().zip(first..) {
+            self.send(name, revision, &old)?;
         }
         Ok(())
+    }
+
+    /// Tells the components of a change that was saved.
+    fn send(&mut self, name: &Name, revision: u64, old: &Model) -> Result<(), String> {
+        let entry_in = |model: &Model| match model.0.get(name) {
+            Some(stored) => entry(name, &stored.spec),
+            None => Ok(None),
+        };
+        let (before, now) = (entry_in(old)?, entry_in(&self.model)?);
+        if name.kind() == Kind::Component.as_str() {
+            // Also when it only has another key: whoever has the old one must not stay connected.
+            if let Some(old) = self.feeds.remove(name) {
+                old.feed.close();
+            }
+        }
+        for fed in self.feeds.values() {
+            match (&before, &now) {
+                (_, Some((known_as, entry))) if fed.needs(entry) => {
+                    fed.feed.set(entry.item(known_as, revision)?)?;
+                }
+                (Some((known_as, entry)), _) if fed.needs(entry) => {
+                    fed.feed.remove(&item_id(known_as), revision)?;
+                }
+                _ => {}
+            }
+        }
+        if let Some(Spec::Component(new)) = self.model.0.get(name).map(|stored| &stored.spec) {
+            let fed = self.feed(name, new)?;
+            self.feeds.insert(name.clone(), fed);
+        }
+        Ok(())
+    }
+
+    /// All that a component should know now.
+    fn feed(&self, name: &Name, component: &Component) -> Result<Fed, String> {
+        let now = Claim {
+            identity: self.identity.clone(),
+            revision: self.store.revision()?,
+        };
+        let times = Times::default();
+        let (to, key) = (name.clone(), self.key.clone());
+        let mut fed = Fed {
+            component: component.component.clone(),
+            feed: Feed::new(to.clone(), key.clone(), now.clone(), Vec::new(), times),
+        };
+        let mut items = Vec::new();
+        for (name, stored) in &self.model.0 {
+            if let Some((known_as, entry)) = entry(name, &stored.spec)? {
+                if fed.needs(&entry) {
+                    items.push(entry.item(&known_as, stored.revision)?);
+                }
+            }
+        }
+        fed.feed = Feed::new(to, key, now, items, times);
+        Ok(fed)
     }
 
     fn allowed(&self, caller: &Name, action: &str, resource: &Name) -> Result<(), Problem> {
@@ -91,20 +189,28 @@ impl All {
             resource,
             facts: &[],
         };
-        let decision = self.access.decide(&ask);
+        let decision = self.rules.decide(&ask);
         if decision.allowed() {
             return Ok(());
         }
-        Err(Problem::NotAllowed {
-            what: format!("{caller} may not {action} on {resource}"),
-            reason: decision.to_string(),
-        })
+        if let Some(line) = self.refusals.line(&ask, &decision, None) {
+            eprintln!("{line}");
+        }
+        Err(Problem::NotAllowed(refused(&ask)))
     }
 
     fn show(&self, name: &Name) -> Option<Value> {
         let stored = self.model.0.get(name)?;
         let (revision, spec) = (stored.revision, stored.spec.json());
-        Some(json!({"name": name, "revision": revision, "spec": spec}))
+        let mut shown = json!({"name": name, "revision": revision, "spec": spec});
+        if let Some(Fed { feed, .. }) = self.feeds.get(name) {
+            let seen = feed.seen();
+            // It changes nothing until an operator accepts that this is another database.
+            let waits = seen.mismatch.is_some();
+            shown["status"] = json!({"connected": seen.connected, "revision": seen.revision,
+                "refused": seen.refused, "waits_for_accept": waits});
+        }
+        Some(shown)
     }
 }
 
@@ -113,33 +219,78 @@ impl State {
     pub fn open(directory: &Path) -> Result<Self, String> {
         let store = Store::open(directory)?;
         let model = store.load()?;
-        let access = Access::default();
-        model.show(&access, &Model::default())?;
-        let signers = Live::new(model.signers());
+        let path = directory.join("stationmaster.key");
+        let key = Key::open(&path).map_err(|problem| format!("{}: {problem}", path.display()))?;
+        let key = Arc::new(key);
+        let rules = Arc::<Rules>::default();
+        for name in model.0.keys() {
+            show(&rules, name, &Model::default(), &model)?;
+        }
+        let mut all = All {
+            identity: store.identity()?,
+            store,
+            model,
+            rules: rules.clone(),
+            refusals: Refusals::default(),
+            feeds: BTreeMap::new(),
+            key: key.clone(),
+        };
+        for (name, stored) in &all.model.0 {
+            if let Spec::Component(component) = &stored.spec {
+                all.feeds.insert(name.clone(), all.feed(name, component)?);
+            }
+        }
         Ok(Self {
-            all: Mutex::new(All {
-                store,
-                model,
-                access,
-            }),
-            signers,
-            name: "stationmaster::component/stationmaster".parse()?,
+            all: Mutex::new(all),
+            rules,
+            name: component("stationmaster")?,
+            key,
         })
+    }
+
+    /// What components need, to know that something is from here.
+    pub fn public_key(&self) -> &PublicKey {
+        self.key.public()
     }
 
     fn all(&self) -> MutexGuard<'_, All> {
         self.all.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn change(&self, all: &mut All, who: &str, edits: Vec<Edit>) -> Result<(), Problem> {
-        all.change(who, edits).map_err(Problem::Failed)?;
-        self.signers.replace(all.model.signers());
-        Ok(())
-    }
-
     /// Who sent this token.
     pub fn caller(&self, token: &str) -> Result<Caller, Refused> {
-        self.signers.with(|known| known.check(token, &self.name))
+        self.rules.caller(token, &self.name)
+    }
+
+    /// What this caller should know, if it is a component.
+    pub fn feed(&self, caller: &Name) -> Option<Feed> {
+        self.all().feeds.get(caller).map(|fed| fed.feed.clone())
+    }
+
+    /// Lets a component take what is here, although it came from another state of this database, such
+    /// as before a backup was restored.
+    pub fn accept(&self, caller: &Name, own: &str) -> Result<Value, Problem> {
+        let name = model::name("", Kind::Component, own).map_err(wrong)?;
+        let all = self.all();
+        all.allowed(caller, "stationmaster:AcceptComponent", &name)?;
+        let fed = all.feeds.get(&name).ok_or(Refusal::Missing)?;
+        if !fed.feed.accept() {
+            let problem = "the component does not wait for this".into();
+            return Err(Refusal::Conflict(problem).into());
+        }
+        Ok(all.show(&name).unwrap_or_default())
+    }
+
+    /// Ends all connections. Needed before the server can stop.
+    pub fn close(&self) {
+        for fed in self.all().feeds.values() {
+            fed.feed.close();
+        }
+    }
+
+    /// For after a backup was restored: components then wait until an operator accepts it.
+    pub fn restored(&self) -> Result<(), String> {
+        self.all().store.renew()
     }
 
     /// Makes or replaces something. Says whether it is new, and what is there now.
@@ -164,7 +315,8 @@ impl State {
                 let more = Model::new_tenant(own, caller).map_err(Problem::Failed)?;
                 edits.extend(more.into_iter().map(|(name, spec)| (name, Some(spec))));
             }
-            self.change(&mut all, caller.as_str(), edits)?;
+            all.change(caller.as_str(), edits)
+                .map_err(Problem::Failed)?;
         }
         let now = all.show(&name).unwrap_or_default();
         Ok((is_new, now))
@@ -205,11 +357,11 @@ impl State {
         all.allowed(caller, &kind.action("Delete"), &name)?;
         let gone = all.model.check_delete(&name)?;
         let edits = gone.into_iter().map(|name| (name, None)).collect();
-        self.change(&mut all, caller.as_str(), edits)
+        all.change(caller.as_str(), edits).map_err(Problem::Failed)
     }
 
     /// The record of changes in a tenant, or of the installation.
-    pub fn changes(&self, caller: &Name, tenant: &str, after: i64) -> Result<Value, Problem> {
+    pub fn changes(&self, caller: &Name, tenant: &str, after: u64) -> Result<Value, Problem> {
         let record = format!("stationmaster:{tenant}:changes");
         let record: Name = record.parse().map_err(wrong)?;
         let all = self.all();
@@ -257,7 +409,7 @@ impl State {
             .iter()
             .map(|(k, v)| (k.as_str(), v.as_str()))
             .collect();
-        let decision = all.access.decide(&Ask {
+        let decision = all.rules.decide(&Ask {
             caller: &other,
             action,
             resource,
@@ -324,13 +476,12 @@ impl State {
         }
         if !changed.is_empty() {
             all.change("the machine itself", changed)?;
-            self.signers.replace(all.model.signers());
         }
         Ok(name)
     }
 
     /// How many there are of each kind, and the number of the last change.
-    pub fn counts(&self) -> (Vec<(Kind, usize)>, i64) {
+    pub fn counts(&self) -> (Vec<(Kind, usize)>, u64) {
         let all = self.all();
         let of = |kind: Kind| {
             let names = all.model.0.keys();
@@ -338,5 +489,21 @@ impl State {
         };
         let counts = Kind::ALL.map(|kind| (kind, of(kind))).to_vec();
         (counts, all.store.revision().unwrap_or(0))
+    }
+}
+
+/// Brings the rules up to date with one thing.
+fn show(rules: &Rules, name: &Name, old: &Model, new: &Model) -> Result<(), String> {
+    let entry_in = |model: &Model| match model.0.get(name) {
+        Some(stored) => entry(name, &stored.spec),
+        None => Ok(None),
+    };
+    match (entry_in(old)?, entry_in(new)?) {
+        (_, Some((known_as, entry))) => rules.set(&known_as, entry),
+        (Some((known_as, _)), None) => {
+            rules.remove(&known_as);
+            Ok(())
+        }
+        (None, None) => Ok(()),
     }
 }

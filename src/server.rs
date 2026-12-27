@@ -6,11 +6,14 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
+use bytes::Bytes;
 use http::header::{ALLOW, CONTENT_TYPE};
-use http::{Method, Request, StatusCode};
+use http::{Method, Request, Response, StatusCode};
+use http_body_util::{Either, Full};
 use hyper::body::Incoming;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
+use telegraph::connection::{Stream, CONNECT, REPORT};
 use telegraph::identity::{self, Name, Refused};
 use telegraph::server::{answer, operate, read, serve, with, Reply};
 use telegraph::trace::{Context, Kind as SpanKind, Tracer};
@@ -40,6 +43,9 @@ struct Shared {
 #[derive(Debug, PartialEq, Eq)]
 enum Target<'a> {
     Explain,
+    Accept {
+        component: &'a str,
+    },
     Changes {
         tenant: &'a str,
     },
@@ -73,6 +79,11 @@ impl Server {
     /// progress have been answered.
     pub async fn run_until(self, stop: impl Future<Output = ()>) {
         let shared = self.shared;
+        let closing = shared.clone();
+        let stop = async move {
+            stop.await;
+            closing.state.close();
+        };
         serve(self.listener, MAX_CONNECTIONS, stop, move |request| {
             let shared = shared.clone();
             async move { respond(&shared, request).await }
@@ -81,14 +92,17 @@ impl Server {
     }
 }
 
-async fn respond(shared: &Arc<Shared>, request: Request<Incoming>) -> Reply {
+/// A whole answer, or the changes for a component, which never end.
+type Answer = Response<Either<Full<Bytes>, Stream>>;
+
+async fn respond(shared: &Arc<Shared>, request: Request<Incoming>) -> Answer {
     let metrics = || {
         let (things, revision) = shared.state.counts();
         let spans = shared.tracer.counts();
         shared.metrics.render(&things, revision, spans)
     };
     if let Some(answer) = operate(&request, || Ok(()), metrics) {
-        return answer;
+        return answer.map(Either::Left);
     }
     let parent = request.headers().get("traceparent");
     let parent = parent.and_then(|v| Context::parse(v.to_str().ok()?));
@@ -109,7 +123,14 @@ async fn respond(shared: &Arc<Shared>, request: Request<Incoming>) -> Reply {
     answer
 }
 
-async fn handle(shared: &Arc<Shared>, request: Request<Incoming>) -> Reply {
+async fn handle(shared: &Arc<Shared>, request: Request<Incoming>) -> Answer {
+    match checked(shared, request).await {
+        Ok(answer) | Err(answer) => answer,
+    }
+}
+
+async fn checked(shared: &Arc<Shared>, request: Request<Incoming>) -> Result<Answer, Answer> {
+    let whole = |answer: Reply| answer.map(Either::Left);
     let (mut head, body) = request.into_parts();
     let caller = match identity::take(&mut head.headers, true) {
         None => Err("a token is needed, as Marshalyard-Token"),
@@ -122,12 +143,24 @@ async fn handle(shared: &Arc<Shared>, request: Request<Incoming>) -> Reply {
     // Before anything else, so that a stranger learns nothing of what there is.
     let caller = match caller {
         Ok(caller) => caller,
-        Err(problem) => return answer(StatusCode::UNAUTHORIZED, problem),
+        Err(problem) => return Err(whole(answer(StatusCode::UNAUTHORIZED, problem))),
     };
-    let body = match read(body, MAX_BODY, BODY_TIMEOUT).await {
-        Ok(body) => body,
-        Err(answer) => return answer,
+    let path = head.uri.path();
+    let feed = match path {
+        CONNECT | REPORT => {
+            let feed = shared.state.feed(&caller);
+            let problem = "only a component that an operator has added can connect";
+            Some(feed.ok_or_else(|| whole(answer(StatusCode::FORBIDDEN, problem)))?)
+        }
+        _ => None,
     };
+    if let (CONNECT, Some(feed)) = (path, &feed) {
+        return Ok(feed.connect(head.uri.query()).map(Either::Right));
+    }
+    let body = read(body, MAX_BODY, BODY_TIMEOUT).await.map_err(whole)?;
+    if let Some(feed) = feed {
+        return Ok(whole(feed.report(&body)));
+    }
     let shared = shared.clone();
     // Writing to the disk takes a while. It is not cut off if the caller leaves.
     let work = tokio::task::spawn_blocking(move || {
@@ -141,10 +174,10 @@ async fn handle(shared: &Arc<Shared>, request: Request<Incoming>) -> Reply {
             &body,
         )
     });
-    work.await.unwrap_or_else(|problem| {
+    Ok(whole(work.await.unwrap_or_else(|problem| {
         eprintln!("error: {problem}");
         answer(StatusCode::INTERNAL_SERVER_ERROR, "it failed")
-    })
+    })))
 }
 
 fn perform(
@@ -162,6 +195,7 @@ fn perform(
         (Target::Explain, &Method::POST) => {
             json(body).and_then(|question| state.explain(caller, &question))
         }
+        (Target::Accept { component }, &Method::POST) => state.accept(caller, component),
         (Target::Changes { tenant }, &Method::GET) => {
             after(query).and_then(|after| state.changes(caller, tenant, after))
         }
@@ -185,7 +219,7 @@ fn perform(
         }
         (target, _) => {
             let allow = match target {
-                Target::Explain => "POST",
+                Target::Explain | Target::Accept { .. } => "POST",
                 Target::Changes { .. } | Target::All { .. } => "GET",
                 Target::One { .. } => "GET, PUT, DELETE",
             };
@@ -195,10 +229,7 @@ fn perform(
     };
     match done {
         Ok(value) => value_answer(StatusCode::OK, &value),
-        Err(Problem::NotAllowed { what, reason }) => {
-            eprintln!("refused: {what}: {reason}");
-            answer(StatusCode::FORBIDDEN, &what)
-        }
+        Err(Problem::NotAllowed(what)) => answer(StatusCode::FORBIDDEN, &what),
         Err(Problem::Refused(refusal)) => {
             let status = match refusal {
                 Refusal::Wrong(_) => StatusCode::BAD_REQUEST,
@@ -219,6 +250,7 @@ fn target(path: &str) -> Option<Target<'_>> {
     let parts: Vec<&str> = path.strip_prefix("/v1/")?.split('/').collect();
     let (tenant, rest) = match parts[..] {
         ["explain"] => return Some(Target::Explain),
+        ["component", component, "accept"] => return Some(Target::Accept { component }),
         ["tenants", "", ..] => return None,
         ["tenants", tenant, ref rest @ ..] => (tenant, rest),
         ref rest => ("", rest),
@@ -244,11 +276,13 @@ fn json<T: DeserializeOwned>(body: &[u8]) -> Result<T, Problem> {
 }
 
 /// The number in `?after=7`.
-fn after(query: Option<&str>) -> Result<i64, Problem> {
+fn after(query: Option<&str>) -> Result<u64, Problem> {
     let Some(query) = query else { return Ok(0) };
-    let number = query.strip_prefix("after=").and_then(|n| n.parse().ok());
+    let number = query
+        .strip_prefix("after=")
+        .and_then(|n| n.parse::<u32>().ok());
     let problem = || Refusal::Wrong("the query can only be `after=` and a revision".into());
-    Ok(number.ok_or_else(problem)?)
+    Ok(number.ok_or_else(problem)?.into())
 }
 
 fn value_answer(status: StatusCode, value: &Value) -> Reply {

@@ -6,8 +6,9 @@ Decides who may do what: identities and permissions, modelled on AWS IAM. It hol
 groups, roles, accounts and policies, checks who may change them, records every change, and explains
 why something is allowed or refused.
 
-> **Status: early.** It works alone. The other components do not ask it yet, so its policies protect
-> nothing but itself, and people cannot sign in yet. The
+> **Status: early.** It decides who may call functions in
+> [roundhouse](https://github.com/marshalyard/roundhouse). pointsman does not ask it yet, and people cannot
+> sign in yet. The
 > [design](https://marshalyard.github.io/docs/design/stationmaster.html) covers the whole.
 
 ## Try it
@@ -70,6 +71,7 @@ installation.
 | `Group` | either | `members`: users by short name, accounts by whole name; `policies` |
 | `Account`, a program or an operator | either | `key`, the public half; `policies` |
 | `Role` | tenant | `policies`; `used_by`, who may have it |
+| `Component`, a program of marshalyard | installation | `component`, `roundhouse` or `pointsman`; `key`, the public half |
 
 - **A user gets permissions through groups only**, in each tenant separately.
 - **A new tenant** starts with the policies `admin`, `developer` and `viewer`, and a group `admins` with
@@ -86,6 +88,33 @@ installation.
 The [design](https://marshalyard.github.io/docs/design/stationmaster.html#policies) says how policies are
 written and decided.
 
+## Connecting a component
+
+1. When stationmaster starts, it prints `the public key for components is …`. Put that in the
+   component's config, together with stationmaster's address:
+
+   ```yaml
+   stationmaster:
+     url: http://localhost:8060
+     public_key: "3f9a…"
+   ```
+
+2. The component then prints its own public key when it starts. Register it with `stationmaster apply`:
+
+   ```yaml
+   kind: Component
+   name: roundhouse
+   component: roundhouse
+   key: "b71c…"
+   ```
+
+It connects by itself within a minute, and `GET /v1/component/roundhouse` shows its `status`. Until it has
+connected once, it answers `503` to everyone. After that it decides with its own copy, which holds only
+the policies that concern it, so it goes on while stationmaster is down. A change reaches it at once.
+
+If `refused` in the `status` is not empty, the component could not read a policy, perhaps because it is
+older than stationmaster. It then keeps to the policy's last version, so update the component.
+
 ## API
 
 A token goes in `Marshalyard-Token`, or in `Authorization: Bearer`. It is signed with the account's key,
@@ -98,6 +127,7 @@ which the command line does for you. Bodies are JSON with the fields above.
 | `GET /v1/tenants/{tenant}/changes?after={revision}` | the record of changes, 100 at a time |
 | the same without `/tenants/{tenant}` | what belongs to the installation |
 | `POST /v1/explain` | `caller`, `action`, `resource` and `facts`: is it allowed, and why |
+| `POST /v1/component/{name}/accept` | lets a component follow a [restored](#operating) database |
 
 Each needs a permission, such as `stationmaster:PutGroup` on `stationmaster:shop:group/developers`.
 
@@ -111,13 +141,19 @@ Each needs a permission, such as `stationmaster:PutGroup` on `stationmaster:shop
 
 ## Operating
 
-- **Back up** everything in `storage.path` while stationmaster is stopped. The database there holds all of
-  the above, but no private keys.
+- **Back up** everything in `storage.path` while stationmaster is stopped, and keep it secret. The database
+  holds all of the above. `stationmaster.key` is the private key that components trust; without it, each
+  one needs a new `public_key` in its config.
+- **After restoring a backup,** run `stationmaster restored <config.yaml>` before you start it. Components
+  then keep the permissions they have, which may be newer. Compare, and run
+  `stationmaster accept <component>` for each one that should follow the backup.
 - **Locked out?** Stop stationmaster and run `stationmaster operator add <config.yaml> <name> <public
   key>` again. With a tenant's name at the end, it also joins that tenant's `admins`.
 - Only one stationmaster can use a database at a time.
 - `GET /healthz`, `/readyz` and `/metrics` need no token, so limit who can reach them.
 - A change of the config needs a restart.
+- A refusal is a line in the log. The same one is written again only after a minute, with how many there
+  were.
 - Use TLS in front of it when it is reached over a network. A token that is read on the way can be used
   for a minute.
 
@@ -130,7 +166,7 @@ Each needs a permission, such as `stationmaster:PutGroup` on `stationmaster:shop
 
 ## Plan
 
-1. roundhouse and pointsman ask for permission, with their own copy of the policies.
+1. pointsman asks for permission too, and signs what it delivers.
 2. People sign in with OpenID Connect, and can assume a role.
 3. Functions that call the platform, and backup while it runs.
 

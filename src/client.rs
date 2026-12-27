@@ -160,6 +160,16 @@ impl Client {
         Ok(())
     }
 
+    /// Lets a component take what stationmaster has now, after a backup was restored.
+    pub async fn accept(&self, component: &str) -> Result<(), String> {
+        let path = format!("/v1/component/{component}/accept");
+        let (status, text) = self.send(Method::POST, &path, &Value::Null).await?;
+        if status.is_success() {
+            return Ok(());
+        }
+        Err(format!("{text} ({})", status.as_u16()))
+    }
+
     /// Prints whether `caller` may do something and why.
     pub async fn explain(&self, question: &Value) -> Result<(), String> {
         let (status, text) = self.send(Method::POST, "/v1/explain", question).await?;

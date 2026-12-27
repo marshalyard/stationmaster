@@ -17,10 +17,10 @@ http = "1"
 http-body-util = "0.1"
 hyper = "1"
 # SQLite is compiled in, so that there is nothing to install.
-rusqlite = { version = "0.44", features = ["bundled", "serde_json"] }
+rusqlite = { version = "0.44", features = ["bundled", "fallible_uint", "serde_json"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-telegraph = { git = "https://github.com/marshalyard/telegraph", tag = "v0.4.0" }
+telegraph = { git = "https://github.com/marshalyard/telegraph", tag = "v0.5.0" }
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "sync", "time"] }
 
 [dev-dependencies]

@@ -7,7 +7,8 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use telegraph::access::{Access, AppliesTo, Policy, Statement};
-use telegraph::identity::{Name, PublicKey, Signer, Signers, SHORT};
+use telegraph::guard::Entry;
+use telegraph::identity::{Name, PublicKey, Signer, SHORT};
 
 use crate::catalog;
 
@@ -22,6 +23,7 @@ pub enum Kind {
     Account,
     Group,
     Limit,
+    Component,
 }
 
 /// Where a kind of thing can be.
@@ -33,7 +35,7 @@ enum Place {
 }
 
 impl Kind {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Tenant,
         Self::User,
         Self::Policy,
@@ -41,6 +43,7 @@ impl Kind {
         Self::Account,
         Self::Group,
         Self::Limit,
+        Self::Component,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -52,6 +55,7 @@ impl Kind {
             Self::Account => "account",
             Self::Group => "group",
             Self::Limit => "limit",
+            Self::Component => "component",
         }
     }
 
@@ -69,7 +73,7 @@ impl Kind {
     fn place(self) -> Place {
         match self {
             // A limit is above the tenant that it limits, so that the tenant cannot change it.
-            Self::Tenant | Self::User | Self::Limit => Place::Installation,
+            Self::Tenant | Self::User | Self::Limit | Self::Component => Place::Installation,
             Self::Role => Place::Tenant,
             Self::Policy | Self::Account | Self::Group => Place::Both,
         }
@@ -101,6 +105,7 @@ pub enum Spec {
     Account(Account),
     Group(Group),
     Limit(Limit),
+    Component(Component),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -145,6 +150,16 @@ pub struct Group {
     pub policies: Vec<String>,
 }
 
+/// A component that connects here, with its own key.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Component {
+    /// Which one it is, such as `roundhouse`. There can be several.
+    pub component: String,
+    /// The public one.
+    pub key: String,
+}
+
 /// What nobody in a tenant may do, whatever its policies say.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -165,6 +180,7 @@ impl Spec {
             Kind::Account => Self::Account(read(value)?),
             Kind::Group => Self::Group(read(value)?),
             Kind::Limit => Self::Limit(read(value)?),
+            Kind::Component => Self::Component(read(value)?),
         })
     }
 
@@ -176,6 +192,17 @@ impl Spec {
             Self::Account(spec) => json!(spec),
             Self::Group(spec) => json!(spec),
             Self::Limit(spec) => json!(spec),
+            Self::Component(spec) => json!(spec),
+        }
+    }
+
+    /// The public key of someone who signs tokens.
+    fn key(&self) -> Option<&str> {
+        match self {
+            Self::Account(Account { key, .. }) | Self::Component(Component { key, .. }) => {
+                Some(key)
+            }
+            _ => None,
         }
     }
 
@@ -193,7 +220,7 @@ impl Spec {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Stored {
     pub spec: Spec,
-    pub revision: i64,
+    pub revision: u64,
 }
 
 /// Why a change cannot be made.
@@ -253,6 +280,15 @@ impl Model {
                 None => return Err(Wrong(format!("there is no {policy}"))),
             }
         }
+        if let Some(key) = spec.key() {
+            key.parse::<PublicKey>().map_err(Wrong)?;
+            // A token names its key only, so a key has to belong to one.
+            let has_it =
+                |(other, stored): (&Name, &Stored)| other != name && stored.spec.key() == Some(key);
+            if self.0.iter().any(has_it) {
+                return Err(Wrong("another one has this key".into()));
+            }
+        }
         match spec {
             Spec::Tenant(_) => {
                 // It becomes a part of names, which is stricter than their end.
@@ -278,17 +314,11 @@ impl Model {
                     check_user_pattern(user).map_err(Wrong)?;
                 }
             }
-            Spec::Account(account) => {
-                let key: PublicKey = account.key.parse().map_err(Wrong)?;
-                let same = |(other, stored): (&Name, &Stored)| {
-                    let Spec::Account(account) = &stored.spec else {
-                        return false;
-                    };
-                    other != name && account.key.parse().as_ref() == Ok(&key)
-                };
-                // A token names its key only, so a key has to belong to one.
-                if self.0.iter().any(same) {
-                    return Err(Wrong("another account has this key".into()));
+            Spec::Account(_) => {}
+            Spec::Component(component) => {
+                catalog::signs_for(&component.component).map_err(Wrong)?;
+                if own == "stationmaster" {
+                    return Err(Wrong("this one is stationmaster itself".into()));
                 }
             }
             Spec::Group(group) => {
@@ -399,77 +429,47 @@ impl Model {
         let spec = Spec::read(Kind::Policy, json!({"statements": statements}))?;
         Ok((name("", Kind::Policy, "operator")?, spec))
     }
-
-    /// Those whose tokens are accepted.
-    pub fn signers(&self) -> Signers {
-        Signers::new(self.0.iter().filter_map(|(name, stored)| {
-            let Spec::Account(account) = &stored.spec else {
-                return None;
-            };
-            Some(Signer {
-                name: name.clone(),
-                key: account.key.parse().ok()?,
-                speaks_for: Vec::new(),
-                longest: SHORT,
-            })
-        }))
-    }
-
-    /// Brings what decides from `before` to this. Only what differs is touched, as making a policy
-    /// ready takes a while.
-    pub fn show(&self, access: &Access, before: &Self) -> Result<(), String> {
-        for name in before.0.keys().filter(|name| !self.0.contains_key(name)) {
-            if is_policy(name) {
-                access.remove_policy(&inside(name)?);
-            }
-        }
-        for (name, stored) in &self.0 {
-            let is_new = before.0.get(name).map(|old| old.revision) != Some(stored.revision);
-            if is_new && is_policy(name) {
-                access.set_policy(&inside(name)?, &access_policy(name, &stored.spec)?)?;
-            }
-        }
-        let (old, new) = (before.holds()?, self.holds()?);
-        for name in old.keys().filter(|name| !new.contains_key(name)) {
-            access.set_holds(name, []);
-        }
-        for (name, held) in new {
-            if old.get(&name) != Some(&held) {
-                access.set_holds(&name, held);
-            }
-        }
-        Ok(())
-    }
-
-    /// The policies that each thing gives, and the groups that it is in.
-    fn holds(&self) -> Result<BTreeMap<Name, Vec<Name>>, String> {
-        let mut holds: BTreeMap<Name, Vec<Name>> = BTreeMap::new();
-        for (name, Stored { spec, .. }) in &self.0 {
-            for policy in spec.policies() {
-                let policy = self::name(name.tenant(), Kind::Policy, policy)?;
-                holds.entry(name.clone()).or_default().push(policy);
-            }
-            if let Spec::Group(group) = spec {
-                for member in &group.members {
-                    let groups = holds.entry(member_name(member)?).or_default();
-                    groups.push(name.clone());
-                }
-            }
-        }
-        Ok(holds)
-    }
 }
 
-fn is_policy(name: &Name) -> bool {
-    matches!(parts(name), Some((Kind::Policy | Kind::Limit, _)))
-}
-
-/// What decides knows a limit as a policy inside the tenant, though the tenant does not own it.
-fn inside(name: &Name) -> Result<Name, String> {
-    match parts(name) {
-        Some((Kind::Limit, tenant)) => self::name(tenant, Kind::Limit, "limit"),
-        _ => Ok(name.clone()),
+/// What the rules of every component need to know of a thing, and under which name. `None` for what they
+/// do not need.
+pub fn entry(name: &Name, spec: &Spec) -> Result<Option<(Name, Entry)>, String> {
+    let mut entry = Entry::default();
+    let mut known_as = name.clone();
+    match spec {
+        Spec::Tenant(_) | Spec::User(_) => return Ok(None),
+        Spec::Policy(_) => entry.policy = Some(access_policy(name, spec)?),
+        Spec::Limit(_) => {
+            // A policy inside the tenant that it limits, though the tenant does not own it.
+            let (_, tenant) = parts(name).ok_or("a limit without a tenant")?;
+            known_as = self::name(tenant, Kind::Limit, "limit")?;
+            entry.policy = Some(access_policy(name, spec)?);
+        }
+        Spec::Group(group) => {
+            let members = group.members.iter().map(|member| member_name(member));
+            entry.members = members.collect::<Result<_, _>>()?;
+        }
+        Spec::Role(_) | Spec::Account(_) | Spec::Component(_) => {}
     }
+    let policies = spec.policies().iter();
+    let policies = policies.map(|policy| self::name(name.tenant(), Kind::Policy, policy));
+    entry.holds = policies.collect::<Result<_, _>>()?;
+    if let Some(key) = spec.key() {
+        let speaks_for = match spec {
+            Spec::Component(Component { component, .. }) => {
+                let kind = catalog::signs_for(component)?;
+                vec![(component.clone(), kind.into())]
+            }
+            _ => Vec::new(),
+        };
+        entry.signer = Some(Signer {
+            name: name.clone(),
+            key: key.parse()?,
+            speaks_for,
+            longest: SHORT,
+        });
+    }
+    Ok(Some((known_as, entry)))
 }
 
 /// `mira` is a user, and an account has its whole name.

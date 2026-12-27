@@ -100,7 +100,7 @@ fn split(what: &str) -> (&str, Kind, &str) {
 }
 
 fn not_allowed<T: std::fmt::Debug>(done: Result<T, Problem>) {
-    assert!(matches!(done, Err(Problem::NotAllowed { .. })), "{done:?}");
+    assert!(matches!(done, Err(Problem::NotAllowed(_))), "{done:?}");
 }
 
 /// That it is wrong, for a reason that contains this.
@@ -516,7 +516,7 @@ fn only_what_exists_can_be_named() {
     wrong(put("shop:account/a", json!({"key": "a"})), "64");
     wrong(
         put("shop:account/a", json!({"key": key('a')})),
-        "another account",
+        "another one",
     );
     put("billing:account/b", json!({"key": key('b')})).unwrap();
     wrong(
@@ -653,6 +653,58 @@ fn a_list_holds_only_what_was_asked_for() {
     not_allowed(list(MIRA, "billing", Kind::Group));
     not_allowed(list(MIRA, "", Kind::User));
     not_allowed(list(MIRA, "", Kind::Limit));
+}
+
+#[test]
+fn only_an_operator_adds_components() {
+    let station = Station::new();
+    let new = |digit| json!({"component": "roundhouse", "key": key(digit)});
+    station.put(OPS, "component/roundhouse", new('e')).unwrap();
+    not_allowed(station.put(MIRA, "component/mine", new('f')));
+    // An administrator of a tenant is no operator.
+    let account = json!({"key": key('9'), "policies": ["admin"]});
+    station.put(OPS, "shop:account/ci", account).unwrap();
+    not_allowed(station.put(CI, "component/roundhouse", new('f')));
+    not_allowed(station.state.accept(&name(CI), "roundhouse"));
+    conflict(
+        station.state.accept(&name(OPS), "roundhouse"),
+        "does not wait",
+    );
+    wrong(
+        station.put(OPS, "component/stationmaster", new('f')),
+        "itself",
+    );
+    wrong(station.put(OPS, "shop:component/c", new('f')), "no tenant");
+    wrong(station.put(OPS, "component/c", new('9')), "has this key");
+    let odd = json!({"component": "depot", "key": key('f')});
+    wrong(station.put(OPS, "component/c", odd), "not a component");
+    // Only a component has a feed.
+    assert!(station
+        .state
+        .feed(&name("stationmaster::component/roundhouse"))
+        .is_some());
+    assert!(station.state.feed(&name(OPS)).is_none());
+}
+
+#[test]
+fn a_database_of_the_first_version_is_brought_up_to_date() {
+    let station = Station::new();
+    let Station { state, directory } = station;
+    drop(state);
+    let db = rusqlite::Connection::open(directory.path().join("stationmaster.db")).unwrap();
+    db.execute_batch("DROP TABLE meta; PRAGMA user_version = 1;")
+        .unwrap();
+    drop(db);
+    let state = State::open(directory.path()).unwrap();
+    let station = Station { state, directory };
+    station.get(OPS, "shop:group/developers").unwrap();
+    let Station { state, directory } = station;
+    drop(state);
+    let db = rusqlite::Connection::open(directory.path().join("stationmaster.db")).unwrap();
+    db.execute_batch("PRAGMA user_version = 3;").unwrap();
+    drop(db);
+    let newer = State::open(directory.path()).err().unwrap();
+    assert!(newer.contains("newer version"), "{newer}");
 }
 
 #[test]

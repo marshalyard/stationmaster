@@ -21,7 +21,7 @@ impl Metrics {
     pub fn render(
         &self,
         things: &[(Kind, usize)],
-        revision: i64,
+        revision: u64,
         spans: Option<(u64, u64)>,
     ) -> String {
         let mut text = Text::default();

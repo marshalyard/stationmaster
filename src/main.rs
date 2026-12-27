@@ -17,9 +17,11 @@ const USAGE: &str = "usage:
   stationmaster run <config.yaml>
   stationmaster check <config.yaml>
   stationmaster operator add <config.yaml> <name> <public key> [<tenant>]
+  stationmaster restored <config.yaml>
   stationmaster key <file>
   stationmaster apply -f <file.yaml>
   stationmaster explain --as <caller> [--tenant <tenant>] <action> <resource> [<fact>=<value>...]
+  stationmaster accept <component>
   stationmaster --version | --help";
 
 fn main() -> ExitCode {
@@ -38,6 +40,11 @@ fn main() -> ExitCode {
         ["run", path] => run(path),
         ["operator", "add", path, name, key] => add_operator(path, name, key, None),
         ["operator", "add", path, name, key, tenant] => add_operator(path, name, key, Some(tenant)),
+        ["restored", path] => load(path).and_then(|config| open(&config)?.restored()),
+        ["accept", component] => runtime().and_then(|runtime| {
+            let client = Client::new(&env)?;
+            runtime.block_on(client.accept(component))
+        }),
         ["key", path] => Key::open(Path::new(path))
             .map(|key| println!("{}", key.public()))
             .map_err(|problem| format!("{path}: {problem}")),
@@ -113,6 +120,7 @@ async fn serve(config: Config, state: State) -> Result<(), String> {
             .map_err(|error| error.to_string())?,
         None => Tracer::off(),
     };
+    eprintln!("the public key for components is {}", state.public_key());
     let server = Server::bind(config.listen, state, tracer.clone())
         .await
         .map_err(|error| format!("cannot listen: {error}"))?;
