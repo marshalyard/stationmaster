@@ -1,0 +1,19 @@
+name: Test a published image
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: The version of the image to test, such as 0.4.0.
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    name: Test
+    uses: marshalyard/.github/.github/workflows/smoke-component.yml@main
+    with:
+      version: ${{ inputs.version }}

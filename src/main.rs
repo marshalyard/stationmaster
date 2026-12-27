@@ -1,0 +1,143 @@
+//! stationmaster: decides who may do what.
+
+use std::path::Path;
+use std::process::ExitCode;
+
+use telegraph::identity::Key;
+use telegraph::process;
+use telegraph::trace::Tracer;
+use tokio::sync::oneshot;
+
+use stationmaster::client::{documents, question, Client};
+use stationmaster::config::Config;
+use stationmaster::server::Server;
+use stationmaster::state::State;
+
+const USAGE: &str = "usage:
+  stationmaster run <config.yaml>
+  stationmaster check <config.yaml>
+  stationmaster operator add <config.yaml> <name> <public key> [<tenant>]
+  stationmaster key <file>
+  stationmaster apply -f <file.yaml>
+  stationmaster explain --as <caller> [--tenant <tenant>] <action> <resource> [<fact>=<value>...]
+  stationmaster --version | --help";
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let result = match args[..] {
+        ["--version" | "-V"] => {
+            println!("stationmaster {}", env!("CARGO_PKG_VERSION"));
+            Ok(())
+        }
+        ["--help" | "-h"] => {
+            println!("{USAGE}");
+            Ok(())
+        }
+        ["check", path] => load(path).map(|_| println!("ok")),
+        ["run", path] => run(path),
+        ["operator", "add", path, name, key] => add_operator(path, name, key, None),
+        ["operator", "add", path, name, key, tenant] => add_operator(path, name, key, Some(tenant)),
+        ["key", path] => Key::open(Path::new(path))
+            .map(|key| println!("{}", key.public()))
+            .map_err(|problem| format!("{path}: {problem}")),
+        ["apply", "-f", path] => apply(path),
+        ["explain", "--as", caller, "--tenant", tenant, ref rest @ ..] => {
+            explain(caller, tenant, rest)
+        }
+        ["explain", "--as", caller, ref rest @ ..] => explain(caller, "", rest),
+        _ => {
+            eprintln!("{USAGE}");
+            return ExitCode::from(2);
+        }
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(problem) => {
+            eprintln!("{problem}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn env(name: &str) -> Option<String> {
+    std::env::var(name).ok()
+}
+
+fn read(path: &str) -> Result<String, String> {
+    std::fs::read_to_string(path).map_err(|error| format!("{path}: {error}"))
+}
+
+fn load(path: &str) -> Result<Config, String> {
+    stationmaster::config::load(&read(path)?, &env)
+        .map_err(|problems| format!("{path}:\n{problems}"))
+}
+
+fn open(config: &Config) -> Result<State, String> {
+    std::fs::create_dir_all(&config.storage)
+        .map_err(|error| format!("{}: {error}", config.storage.display()))?;
+    State::open(&config.storage)
+}
+
+fn add_operator(path: &str, name: &str, key: &str, tenant: Option<&str>) -> Result<(), String> {
+    let name = open(&load(path)?)?.add_operator(name, key, tenant)?;
+    println!("{name}");
+    Ok(())
+}
+
+fn runtime() -> Result<tokio::runtime::Runtime, String> {
+    tokio::runtime::Runtime::new().map_err(|error| error.to_string())
+}
+
+fn apply(path: &str) -> Result<(), String> {
+    let documents = documents(&read(path)?).map_err(|problem| format!("{path}: {problem}"))?;
+    let client = Client::new(&env)?;
+    runtime()?.block_on(client.apply(documents))
+}
+
+fn explain(caller: &str, tenant: &str, args: &[&str]) -> Result<(), String> {
+    let question = question(caller, tenant, args)?;
+    let client = Client::new(&env)?;
+    runtime()?.block_on(client.explain(&question))
+}
+
+fn run(path: &str) -> Result<(), String> {
+    let config = load(path)?;
+    let state = open(&config)?;
+    runtime()?.block_on(serve(config, state))
+}
+
+async fn serve(config: Config, state: State) -> Result<(), String> {
+    let tracer = match &config.tracing {
+        Some(tracing) => Tracer::start("stationmaster", env!("CARGO_PKG_VERSION"), tracing)
+            .map_err(|error| error.to_string())?,
+        None => Tracer::off(),
+    };
+    let server = Server::bind(config.listen, state, tracer.clone())
+        .await
+        .map_err(|error| format!("cannot listen: {error}"))?;
+    // Installed before saying we are listening; until then a signal ends the process.
+    let (mut hang_up, mut end) = process::signals().map_err(|error| error.to_string())?;
+    let address = server.local_addr().map_err(|error| error.to_string())?;
+    eprintln!("listening on {address}");
+    let (stop, stopped) = oneshot::channel::<()>();
+    let server = tokio::spawn(server.run_until(async {
+        let _ = stopped.await;
+    }));
+    loop {
+        tokio::select! {
+            () = hang_up.asked() => eprintln!("a change of the config needs a restart"),
+            () = end.asked() => break,
+        }
+    }
+    eprintln!("stopping");
+    let _ = stop.send(());
+    let finish = async {
+        let _ = server.await;
+        // After the last spans have ended.
+        tracer.flush().await;
+    };
+    end.finish(finish, "cutting off requests that still run")
+        .await;
+    Ok(())
+}

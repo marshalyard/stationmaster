@@ -1,0 +1,34 @@
+# A tenant in which Mira can call the functions for orders, except for refunds.
+kind: Group
+name: orders
+tenant: shop
+members: [mira]
+policies: [run-orders]
+---
+kind: Tenant
+name: shop
+---
+kind: User
+name: mira
+---
+kind: Policy
+name: run-orders
+tenant: shop
+statements:
+  - effect: allow
+    actions: ["roundhouse:CallFunction"]
+    resources: ["roundhouse:shop:function/orders-*"]
+  - effect: deny
+    actions: ["roundhouse:*"]
+    resources: ["roundhouse:shop:function/orders-refund"]
+  - effect: allow
+    actions: ["pointsman:SendEvent"]
+    resources: ["pointsman:shop:events"]
+    conditions:
+      event.source: ["/shop/*"]
+---
+kind: Role
+name: order-worker
+tenant: shop
+policies: [run-orders]
+used_by: ["roundhouse:shop:function/orders-*"]

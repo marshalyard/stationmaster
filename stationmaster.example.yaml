@@ -1,0 +1,11 @@
+# Every setting. None is needed; the values shown are the defaults, except where noted. `${NAME}` is
+# replaced by an environment variable and `${file:/path}` by a file's contents.
+server:
+  listen: 127.0.0.1:8060        # default 0.0.0.0:8060
+storage:
+  path: ./target/storage        # default /var/lib/stationmaster; holds the database
+# Off unless set. A span for each request goes to an OpenTelemetry collector, as OTLP over HTTP in JSON.
+# tracing:
+#   endpoint: http://collector:4318/v1/traces
+#   sample: 0.1                 # the share of new traces recorded; a caller's choice is kept
+#   headers: { Authorization: "Bearer ${OTEL_TOKEN}" }

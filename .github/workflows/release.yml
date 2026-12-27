@@ -1,0 +1,17 @@
+name: Release
+
+# Every merge into main is tagged and released (ADR 8), by the workflow that components share.
+on:
+  push:
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  release:
+    name: Release
+    permissions:
+      contents: write
+      packages: write
+      pull-requests: read
+    uses: marshalyard/.github/.github/workflows/release-component.yml@main
