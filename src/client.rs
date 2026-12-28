@@ -1,23 +1,13 @@
 //! The commands that talk to a running stationmaster.
 
-use std::path::Path;
-use std::sync::Arc;
-use std::time::Duration;
-
-use bytes::Bytes;
-use http::{Method, Request, StatusCode, Uri};
-use http_body_util::{BodyExt, Full, Limited};
+use http::{Method, StatusCode};
 use serde_json::{json, Map, Value};
-use telegraph::client::{describe, http, Http};
-use telegraph::config::parse;
+use telegraph::client::{account, Api};
 use telegraph::guard::component;
-use telegraph::identity::{Identity, Key, Name, SHORT, SIGN_IN};
+use telegraph::identity::{SHORT, SIGN_IN};
 
 use crate::catalog;
 use crate::model::Kind;
-
-const TIMEOUT: Duration = Duration::from_secs(30);
-const MAX_ANSWER: usize = 64 * 1024 * 1024;
 
 /// One document of a file.
 #[derive(Debug, PartialEq)]
@@ -31,24 +21,9 @@ pub struct Document {
 /// Reads YAML documents, and gives them in an order in which they can be made.
 pub fn documents(text: &str) -> Result<Vec<Document>, String> {
     let mut all = Vec::new();
-    // Each is read alone, after as many empty lines as came before it: a mistake then has its line
-    // in the file.
-    let mut one = String::new();
-    let mut lines = 0;
-    for line in text.lines().chain(["---"]) {
-        lines += 1;
-        if line.trim_end() != "---" {
-            one.push_str(line);
-            one.push('\n');
-            continue;
-        }
-        let is_empty = |line: &str| line.trim().is_empty() || line.trim().starts_with('#');
-        if !one.lines().all(is_empty) {
-            let fields = parse::<Map<String, Value>>(&one).map_err(|p| p.to_string())?;
-            let at = 1 + one.lines().take_while(|line| is_empty(line)).count();
-            all.push(document(fields).map_err(|p| format!("the document at line {at}: {p}"))?);
-        }
-        one = "\n".repeat(lines);
+    for read in telegraph::config::documents(text)? {
+        let at = read.line;
+        all.push(document(read.fields).map_err(|p| format!("the document at line {at}: {p}"))?);
     }
     all.sort_by_key(|document| document.kind);
     Ok(all)
@@ -76,25 +51,6 @@ fn document(mut fields: Map<String, Value>) -> Result<Document, String> {
     })
 }
 
-/// Who runs the command. `env` looks up environment variables.
-fn identity(env: &dyn Fn(&str) -> Option<String>) -> Result<Identity, String> {
-    let need = |name: &str, what: &str| env(name).ok_or_else(|| format!("set {name} to {what}"));
-    let name = need(
-        "STATIONMASTER_ACCOUNT",
-        "your account, such as stationmaster::account/mira",
-    )?;
-    let path = need("STATIONMASTER_KEY", "the file with its key")?;
-    // Not made here: a new key would only be refused.
-    if !Path::new(&path).exists() {
-        return Err(format!("{path}: there is no such file"));
-    }
-    let key = Key::open(Path::new(&path)).map_err(|problem| format!("{path}: {problem}"))?;
-    Ok(Identity {
-        name: name.parse()?,
-        key: Arc::new(key),
-    })
-}
-
 /// A token for a component, signed here: this asks nobody. goodshed takes one for an hour, because
 /// `docker login` keeps it, and the others take none that is valid for longer than a minute.
 pub fn token(env: &dyn Fn(&str) -> Option<String>, audience: &str) -> Result<String, String> {
@@ -103,29 +59,17 @@ pub fn token(env: &dyn Fn(&str) -> Option<String>, audience: &str) -> Result<Str
         "goodshed" => SIGN_IN,
         _ => SHORT,
     };
-    let identity = identity(env)?;
+    let identity = account(env)?;
     Ok(identity.token(&identity.name, &[&component(audience)?], valid))
 }
 
 /// A stationmaster, and who asks it.
-pub struct Client {
-    url: String,
-    identity: Identity,
-    audience: Name,
-    http: Http,
-}
+pub struct Client(Api);
 
 impl Client {
     pub fn new(env: &dyn Fn(&str) -> Option<String>) -> Result<Self, String> {
         let url = env("STATIONMASTER_URL").unwrap_or_else(|| "http://localhost:8060".into());
-        let identity = identity(env)?;
-        let (http, _) = http(url.starts_with("https:")).map_err(|p| p.to_string())?;
-        Ok(Self {
-            url: url.trim_end_matches('/').into(),
-            identity,
-            audience: component("stationmaster")?,
-            http,
-        })
+        Ok(Self(Api::new(&url, "stationmaster", account(env)?)?))
     }
 
     async fn send(
@@ -134,23 +78,8 @@ impl Client {
         path: &str,
         body: &Value,
     ) -> Result<(StatusCode, String), String> {
-        let uri: Uri = format!("{}{path}", self.url)
-            .parse()
-            .map_err(|_| format!("{}{path} is not an address", self.url))?;
-        let mut request = Request::new(Full::new(Bytes::from(body.to_string())));
-        *request.method_mut() = method;
-        *request.uri_mut() = uri;
-        *request.headers_mut() = self.identity.headers(&self.audience);
-        let answer = async {
-            let answer = self.http.request(request).await.map_err(|p| describe(&p))?;
-            let status = answer.status();
-            let body = Limited::new(answer.into_body(), MAX_ANSWER).collect().await;
-            let body = body.map_err(|problem| problem.to_string())?.to_bytes();
-            Ok((status, String::from_utf8_lossy(&body).into_owned()))
-        };
-        let answer = tokio::time::timeout(TIMEOUT, answer).await;
-        let answer = answer.unwrap_or_else(|_| Err("no answer in time".into()));
-        answer.map_err(|problem: String| format!("{}: {problem}", self.url))
+        let answer = self.0.send(method, path, &body.to_string()).await?;
+        Ok((answer.status, answer.text))
     }
 
     /// Makes or changes everything in `documents`, and stops at the first that is refused.

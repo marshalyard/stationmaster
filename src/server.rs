@@ -7,15 +7,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
-use http::header::{ALLOW, CONTENT_TYPE, WWW_AUTHENTICATE};
+use http::header::{ALLOW, WWW_AUTHENTICATE};
 use http::{Method, Request, Response, StatusCode};
 use http_body_util::{Either, Full};
 use hyper::body::Incoming;
 use serde::de::DeserializeOwned;
-use serde_json::Value;
 use telegraph::connection::{Stream, CONNECT, REPORT};
 use telegraph::identity::{self, Name, Refused};
-use telegraph::server::{answer, operate, read, serve, with, Reply};
+use telegraph::server::{answer, json as json_reply, operate, read, serve, with, Reply};
 use telegraph::trace::{Context, Kind as SpanKind, Tracer};
 use tokio::net::TcpListener;
 
@@ -209,7 +208,7 @@ fn perform(
         (Target::One { tenant, kind, name }, &Method::PUT) => {
             let put = json(body).and_then(|spec| state.put(caller, tenant, *kind, name, spec));
             match put {
-                Ok((true, value)) => return value_answer(StatusCode::CREATED, &value),
+                Ok((true, value)) => return json_reply(StatusCode::CREATED, &value),
                 Ok((false, value)) => Ok(value),
                 Err(problem) => Err(problem),
             }
@@ -231,7 +230,7 @@ fn perform(
         }
     };
     match done {
-        Ok(value) => value_answer(StatusCode::OK, &value),
+        Ok(value) => json_reply(StatusCode::OK, &value),
         Err(Problem::NotAllowed(what)) => answer(StatusCode::FORBIDDEN, &what),
         Err(Problem::Refused(refusal)) => {
             let status = match refusal {
@@ -286,12 +285,4 @@ fn after(query: Option<&str>) -> Result<u64, Problem> {
         .and_then(|n| n.parse::<u32>().ok());
     let problem = || Refusal::Wrong("the query can only be `after=` and a revision".into());
     Ok(number.ok_or_else(problem)?.into())
-}
-
-fn value_answer(status: StatusCode, value: &Value) -> Reply {
-    with(
-        answer(status, &value.to_string()),
-        CONTENT_TYPE,
-        "application/json",
-    )
 }

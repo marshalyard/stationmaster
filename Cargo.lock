@@ -1753,7 +1753,7 @@ checksum = "38e2e59f9899319b8392d162b49e5c1aa92bea310f46378de43eba6e47f5aebb"
 [[package]]
 name = "telegraph"
 version = "0.0.0"
-source = "git+https://github.com/marshalyard/telegraph?tag=v0.9.0#13faa1b74089538814d4975f967a86d7e38f3afa"
+source = "git+https://github.com/marshalyard/telegraph?tag=v0.11.0#5b71916e36a1b9c2680d6734925bd65b784c6a01"
 dependencies = [
  "bytes",
  "cedar-policy",
@@ -1764,6 +1764,7 @@ dependencies = [
  "hyper-util",
  "jsonwebtoken",
  "ring",
+ "rusqlite",
  "rustls",
  "rustls-native-certs",
  "serde",
