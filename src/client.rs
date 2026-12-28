@@ -10,8 +10,10 @@ use http_body_util::{BodyExt, Full, Limited};
 use serde_json::{json, Map, Value};
 use telegraph::client::{describe, http, Http};
 use telegraph::config::parse;
-use telegraph::identity::{Identity, Key, Name};
+use telegraph::guard::component;
+use telegraph::identity::{Identity, Key, Name, SHORT, SIGN_IN};
 
+use crate::catalog;
 use crate::model::Kind;
 
 const TIMEOUT: Duration = Duration::from_secs(30);
@@ -74,6 +76,37 @@ fn document(mut fields: Map<String, Value>) -> Result<Document, String> {
     })
 }
 
+/// Who runs the command. `env` looks up environment variables.
+fn identity(env: &dyn Fn(&str) -> Option<String>) -> Result<Identity, String> {
+    let need = |name: &str, what: &str| env(name).ok_or_else(|| format!("set {name} to {what}"));
+    let name = need(
+        "STATIONMASTER_ACCOUNT",
+        "your account, such as stationmaster::account/mira",
+    )?;
+    let path = need("STATIONMASTER_KEY", "the file with its key")?;
+    // Not made here: a new key would only be refused.
+    if !Path::new(&path).exists() {
+        return Err(format!("{path}: there is no such file"));
+    }
+    let key = Key::open(Path::new(&path)).map_err(|problem| format!("{path}: {problem}"))?;
+    Ok(Identity {
+        name: name.parse()?,
+        key: Arc::new(key),
+    })
+}
+
+/// A token for a component, signed here: this asks nobody. goodshed takes one for an hour, because
+/// `docker login` keeps it, and the others take none that is valid for longer than a minute.
+pub fn token(env: &dyn Fn(&str) -> Option<String>, audience: &str) -> Result<String, String> {
+    catalog::check_component(audience)?;
+    let valid = match audience {
+        "goodshed" => SIGN_IN,
+        _ => SHORT,
+    };
+    let identity = identity(env)?;
+    Ok(identity.token(&identity.name, &[&component(audience)?], valid))
+}
+
 /// A stationmaster, and who asks it.
 pub struct Client {
     url: String,
@@ -83,29 +116,14 @@ pub struct Client {
 }
 
 impl Client {
-    /// `env` looks up environment variables.
     pub fn new(env: &dyn Fn(&str) -> Option<String>) -> Result<Self, String> {
-        let need =
-            |name: &str, what: &str| env(name).ok_or_else(|| format!("set {name} to {what}"));
         let url = env("STATIONMASTER_URL").unwrap_or_else(|| "http://localhost:8060".into());
-        let name = need(
-            "STATIONMASTER_ACCOUNT",
-            "your account, such as stationmaster::account/mira",
-        )?;
-        let path = need("STATIONMASTER_KEY", "the file with its key")?;
-        // Not made here: a new key would only be refused.
-        if !Path::new(&path).exists() {
-            return Err(format!("{path}: there is no such file"));
-        }
-        let key = Key::open(Path::new(&path)).map_err(|problem| format!("{path}: {problem}"))?;
+        let identity = identity(env)?;
         let (http, _) = http(url.starts_with("https:")).map_err(|p| p.to_string())?;
         Ok(Self {
             url: url.trim_end_matches('/').into(),
-            identity: Identity {
-                name: name.parse()?,
-                key: Arc::new(key),
-            },
-            audience: "stationmaster::component/stationmaster".parse()?,
+            identity,
+            audience: component("stationmaster")?,
             http,
         })
     }

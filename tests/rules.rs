@@ -127,6 +127,7 @@ fn deny(action: &str, resource: &str) -> Value {
 }
 
 const RESIZE: &str = "roundhouse:shop:function/resize";
+const IMAGES: &str = "goodshed:shop:repository/resize";
 const CALL: &str = "roundhouse:CallFunction";
 
 #[test]
@@ -184,6 +185,14 @@ fn the_ready_made_policies_give_what_they_say() {
         ),
         ("stationmaster:Explain", RESIZE, [true, true, true]),
         (CALL, RESIZE, [true, true, false]),
+        ("goodshed:PullImage", IMAGES, [true, true, true]),
+        ("goodshed:PushImage", IMAGES, [true, true, false]),
+        ("goodshed:DeleteImage", IMAGES, [true, true, false]),
+        (
+            "goodshed:PullImage",
+            "goodshed:billing:repository/resize",
+            [false; 3],
+        ),
         ("roundhouse:PutFunction", RESIZE, [true, true, false]),
         (
             "pointsman:SendEvent",

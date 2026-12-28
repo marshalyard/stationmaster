@@ -404,10 +404,11 @@ impl Model {
         let statements = [
             json!([{"effect": "allow", "actions": ["*"], "resources": [all]}]),
             json!([{"effect": "allow", "resources": [all],
-                "actions": ["pointsman:*", "roundhouse:*", "stationmaster:Read*",
-                            "stationmaster:Explain", "stationmaster:PassRole"]}]),
+                "actions": ["goodshed:*", "pointsman:*", "roundhouse:*",
+                            "stationmaster:Read*", "stationmaster:Explain",
+                            "stationmaster:PassRole"]}]),
             json!([{"effect": "allow", "resources": [all],
-                "actions": ["*:Read*", "stationmaster:Explain"]}]),
+                "actions": ["*:Read*", "goodshed:PullImage", "stationmaster:Explain"]}]),
         ];
         let mut made = Vec::new();
         for (policy, statements) in READY_MADE.into_iter().zip(statements) {
@@ -458,7 +459,8 @@ pub fn entry(name: &Name, spec: &Spec) -> Result<Option<(Name, Entry)>, String> 
         let speaks_for = match spec {
             Spec::Component(Component { component, .. }) => {
                 let kind = catalog::signs_for(component)?;
-                vec![(component.clone(), kind.into())]
+                let signs = kind.map(|kind| (component.clone(), kind.into()));
+                signs.into_iter().collect()
             }
             _ => Vec::new(),
         };

@@ -5,7 +5,10 @@ use telegraph::access::Statement;
 
 /// The component that owns a resource names its actions. signalbox checks those that change what is
 /// declared, and the owner checks the others.
-const ACTIONS: [&str; 37] = [
+const ACTIONS: [&str; 40] = [
+    "goodshed:PullImage",
+    "goodshed:PushImage",
+    "goodshed:DeleteImage",
     "pointsman:SendEvent",
     "pointsman:PutSubscription",
     "pointsman:DeleteSubscription",
@@ -45,10 +48,14 @@ const ACTIONS: [&str; 37] = [
     "stationmaster:PassRole",
 ];
 
-const COMPONENTS: [&str; 3] = ["pointsman", "roundhouse", "stationmaster"];
+const COMPONENTS: [&str; 4] = ["goodshed", "pointsman", "roundhouse", "stationmaster"];
 
-/// The components that connect here, each with the kind of what it signs for.
-const CONNECTED: [(&str, &str); 2] = [("pointsman", "destination"), ("roundhouse", "function")];
+/// The components that connect here, each with the kind of what it signs for, if anything.
+const CONNECTED: [(&str, Option<&str>); 3] = [
+    ("goodshed", None),
+    ("pointsman", Some("destination")),
+    ("roundhouse", Some("function")),
+];
 
 const FACTS: [&str; 3] = ["event.source", "event.type", "http.method"];
 
@@ -83,6 +90,18 @@ pub fn check_resource(resource: &str) -> Result<(), String> {
     }
 }
 
+/// Whether there is such a component, for whom a token can be meant.
+pub fn check_component(component: &str) -> Result<(), String> {
+    if COMPONENTS.contains(&component) {
+        Ok(())
+    } else {
+        let known = COMPONENTS.join(", ");
+        Err(format!(
+            "there is no component `{component}`; there are {known}"
+        ))
+    }
+}
+
 pub fn check_fact(fact: &str) -> Result<(), String> {
     if FACTS.contains(&fact) {
         Ok(())
@@ -93,14 +112,14 @@ pub fn check_fact(fact: &str) -> Result<(), String> {
 }
 
 /// What a component signs for, besides itself.
-pub fn signs_for(component: &str) -> Result<&'static str, String> {
+pub fn signs_for(component: &str) -> Result<Option<&'static str>, String> {
     let found = CONNECTED.iter().find(|(known, _)| *known == component);
     let (_, kind) = found.ok_or_else(|| {
         let known: Vec<_> = CONNECTED.iter().map(|(known, _)| *known).collect();
         let known = known.join(", ");
         format!("`{component}` is not a component that connects; there are {known}")
     })?;
-    Ok(kind)
+    Ok(*kind)
 }
 
 /// `*` stands for any characters.

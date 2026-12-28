@@ -8,7 +8,7 @@ use telegraph::process;
 use telegraph::trace::Tracer;
 use tokio::sync::oneshot;
 
-use stationmaster::client::{documents, question, Client};
+use stationmaster::client::{documents, question, token, Client};
 use stationmaster::config::Config;
 use stationmaster::server::Server;
 use stationmaster::state::State;
@@ -22,6 +22,7 @@ const USAGE: &str = "usage:
   stationmaster apply -f <file.yaml>
   stationmaster explain --as <caller> [--tenant <tenant>] <action> <resource> [<fact>=<value>...]
   stationmaster accept <component>
+  stationmaster token --for <component>
   stationmaster --version | --help";
 
 fn main() -> ExitCode {
@@ -45,6 +46,7 @@ fn main() -> ExitCode {
             let client = Client::new(&env)?;
             runtime.block_on(client.accept(component))
         }),
+        ["token", "--for", component] => token(&env, component).map(|token| println!("{token}")),
         ["key", path] => Key::open(Path::new(path))
             .map(|key| println!("{}", key.public()))
             .map_err(|problem| format!("{path}: {problem}")),

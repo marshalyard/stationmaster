@@ -7,8 +7,9 @@ groups, roles, accounts and policies, checks who may change them, records every 
 why something is allowed or refused.
 
 > **Status: early.** It decides who may call functions in
-> [roundhouse](https://github.com/marshalyard/roundhouse). pointsman does not ask it yet, and people cannot
-> sign in yet. The
+> [roundhouse](https://github.com/marshalyard/roundhouse) and send events to
+> [pointsman](https://github.com/marshalyard/pointsman), and it is ready for
+> [goodshed](https://github.com/marshalyard/goodshed). People cannot sign in yet. The
 > [design](https://marshalyard.github.io/docs/design/stationmaster.html) covers the whole.
 
 ## Try it
@@ -71,11 +72,14 @@ installation.
 | `Group` | either | `members`: users by short name, accounts by whole name; `policies` |
 | `Account`, a program or an operator | either | `key`, the public half; `policies` |
 | `Role` | tenant | `policies`; `used_by`, who may have it |
-| `Component`, a program of marshalyard | installation | `component`, `roundhouse` or `pointsman`; `key`, the public half |
+| `Component`, a program of marshalyard | installation | `component`: `goodshed`, `pointsman` or `roundhouse`; `key`, the public half |
 
 - **A user gets permissions through groups only**, in each tenant separately.
 - **A new tenant** starts with the policies `admin`, `developer` and `viewer`, and a group `admins` with
   whoever made it. They are ordinary policies, so a tenant can change them.
+- **Whoever may push to goodshed** decides what a function does once that code is deployed. In a new tenant,
+  `admin` and `developer` may, and `viewer` may only pull. Tenants made before stationmaster knew goodshed keep
+  their policies: add `goodshed:*` to `developer` and `goodshed:PullImage` to `viewer` there.
 - **An operator** manages the installation and may do nothing inside a tenant, unless one of its groups
   has them.
 - **Whoever may change policies, groups or accounts** in a tenant can give themselves everything in it. A
@@ -114,6 +118,19 @@ the policies that concern it, so it goes on while stationmaster is down. A chang
 
 If `refused` in the `status` is not empty, the component could not read a policy, perhaps because it is
 older than stationmaster. It then keeps to the policy's last version, so update the component.
+
+## Tokens for other tools
+
+`stationmaster token --for <component>` prints a token of your account, for tools that cannot sign one
+themselves. It is signed on your machine and asks nobody, so it works while stationmaster is down.
+
+```sh
+stationmaster token --for goodshed | docker login goodshed.example -u token --password-stdin
+curl -H "Marshalyard-Token: $(stationmaster token --for roundhouse)" http://localhost:8090/functions/order-total
+```
+
+One for goodshed is valid for an hour, because `docker login` keeps it, and one for any other component
+for a minute. Whoever has a token can act as you until it ends, so do not write it to a log.
 
 ## API
 
@@ -166,9 +183,8 @@ Each needs a permission, such as `stationmaster:PutGroup` on `stationmaster:shop
 
 ## Plan
 
-1. pointsman asks for permission too, and signs what it delivers.
-2. People sign in with OpenID Connect, and can assume a role.
-3. Functions that call the platform, and backup while it runs.
+1. People sign in with OpenID Connect, and can assume a role.
+2. Functions that call the platform, and backup while it runs.
 
 ## License
 

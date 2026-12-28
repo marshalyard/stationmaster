@@ -324,3 +324,64 @@ async fn stopping_does_not_wait_for_components() {
         start.elapsed()
     );
 }
+
+/// As `docker login` does with the password that it is given.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_printed_token_signs_in_to_goodshed() {
+    let station = Station::new();
+    let shed = Component::new(&station, "goodshed").await;
+    let house = Component::new(&station, "roundhouse").await;
+    let (ci, start) = account(&station, "ci");
+    let tenant = "kind: Tenant\nname: shop\n---\n";
+    let account = format!("{start}policies: [viewer]\n");
+    let yaml = format!("{}{}{tenant}{account}", shed.document(), house.document());
+    ok(&station.apply(&yaml));
+
+    let print = |component| {
+        let args = ["token", "--for", component];
+        let printed = ok(&station.command_as(&ci.name.to_string(), "ci.key", &args));
+        printed.strip_suffix('\n').unwrap().to_string()
+    };
+    let token = print("goodshed");
+    let as_house = || {
+        let mut headers = http::HeaderMap::new();
+        headers.insert("marshalyard-token", print("roundhouse").parse().unwrap());
+        house.guard.caller(&mut headers, false)
+    };
+    // Both have to know the account, which comes a little after they are connected.
+    until("goodshed knows ci", || {
+        shed.guard.signed_in(Some(&token)).is_ok()
+    })
+    .await;
+    until("roundhouse knows ci", || as_house().is_ok()).await;
+    let caller = shed.guard.signed_in(Some(&token)).unwrap();
+    assert_eq!(caller, ci.name);
+    let may = |action, resource: &str| {
+        let resource = name(resource);
+        let ask = Ask {
+            caller: &caller,
+            action,
+            resource: &resource,
+            facts: &[],
+        };
+        shed.guard.allow(&ask, None).is_ok()
+    };
+    assert!(may("goodshed:PullImage", "goodshed:shop:repository/resize"));
+    assert!(!may(
+        "goodshed:PushImage",
+        "goodshed:shop:repository/resize"
+    ));
+    assert!(!may(
+        "goodshed:PullImage",
+        "goodshed:billing:repository/resize"
+    ));
+    // It lasts for longer than the minute that is the limit elsewhere.
+    let mut headers = http::HeaderMap::new();
+    headers.insert("marshalyard-token", token.parse().unwrap());
+    let refusal = shed.guard.caller(&mut headers, false).unwrap_err();
+    assert_eq!(refusal.status(), 401);
+    // And it is for goodshed alone.
+    let refusal = house.guard.signed_in(Some(&token)).unwrap_err();
+    assert_eq!(refusal.status(), 401);
+    assert_eq!(as_house().unwrap(), ci.name);
+}
