@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
-use http::header::{ALLOW, CONTENT_TYPE};
+use http::header::{ALLOW, CONTENT_TYPE, WWW_AUTHENTICATE};
 use http::{Method, Request, Response, StatusCode};
 use http_body_util::{Either, Full};
 use hyper::body::Incoming;
@@ -143,7 +143,10 @@ async fn checked(shared: &Arc<Shared>, request: Request<Incoming>) -> Result<Ans
     // Before anything else, so that a stranger learns nothing of what there is.
     let caller = match caller {
         Ok(caller) => caller,
-        Err(problem) => return Err(whole(answer(StatusCode::UNAUTHORIZED, problem))),
+        Err(problem) => {
+            let refusal = answer(StatusCode::UNAUTHORIZED, problem);
+            return Err(whole(with(refusal, WWW_AUTHENTICATE, "Bearer")));
+        }
     };
     let path = head.uri.path();
     let feed = match path {

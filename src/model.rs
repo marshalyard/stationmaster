@@ -9,6 +9,7 @@ use serde_json::{json, Value};
 use telegraph::access::{Access, AppliesTo, Policy, Statement};
 use telegraph::guard::Entry;
 use telegraph::identity::{Name, PublicKey, Signer, SHORT};
+use telegraph::tenant;
 
 use crate::catalog;
 
@@ -291,11 +292,11 @@ impl Model {
         }
         match spec {
             Spec::Tenant(_) => {
-                // It becomes a part of names, which is stricter than their end.
-                let part = format!("stationmaster:{own}:policy/x").parse::<Name>();
-                if part.is_err() || own.len() > 63 {
-                    let rule = "has lower-case letters, digits and `-`, 63 at most";
-                    return Err(Wrong(format!("the name of a tenant {rule}")));
+                // One from before that rule goes on, and can be applied again.
+                if !self.0.contains_key(name) {
+                    let of_tenant =
+                        |problem| Wrong(format!("this tenant cannot be made: {problem}"));
+                    tenant::check_name(own).map_err(of_tenant)?;
                 }
             }
             Spec::User(_) => {}
@@ -404,8 +405,12 @@ impl Model {
         let statements = [
             json!([{"effect": "allow", "actions": ["*"], "resources": [all]}]),
             json!([{"effect": "allow", "resources": [all],
-                "actions": ["goodshed:*", "pointsman:*", "roundhouse:*",
-                            "stationmaster:Read*", "stationmaster:Explain",
+                // Without `gatehouse:OpenRoute`, which makes something public. Webhooks to the
+                // outside need more than `pointsman:*`, which only operators have.
+                "actions": ["gatehouse:CallRoute", "gatehouse:PutRoute",
+                            "gatehouse:ReadRoute", "gatehouse:DeleteRoute",
+                            "goodshed:*", "pointsman:*", "roundhouse:*",
+                            "signalbox:Read*", "stationmaster:Read*", "stationmaster:Explain",
                             "stationmaster:PassRole"]}]),
             json!([{"effect": "allow", "resources": [all],
                 "actions": ["*:Read*", "goodshed:PullImage", "stationmaster:Explain"]}]),

@@ -9,7 +9,8 @@ why something is allowed or refused.
 > **Status: early.** It decides who may call functions in
 > [roundhouse](https://github.com/marshalyard/roundhouse) and send events to
 > [pointsman](https://github.com/marshalyard/pointsman), and it is ready for
-> [goodshed](https://github.com/marshalyard/goodshed). People cannot sign in yet. The
+> [goodshed](https://github.com/marshalyard/goodshed), and for signalbox and gatehouse, which are
+> being built. People cannot sign in yet. The
 > [design](https://marshalyard.github.io/docs/design/stationmaster.html) covers the whole.
 
 ## Try it
@@ -72,14 +73,27 @@ installation.
 | `Group` | either | `members`: users by short name, accounts by whole name; `policies` |
 | `Account`, a program or an operator | either | `key`, the public half; `policies` |
 | `Role` | tenant | `policies`; `used_by`, who may have it |
-| `Component`, a program of marshalyard | installation | `component`: `goodshed`, `pointsman` or `roundhouse`; `key`, the public half |
+| `Component`, a program of marshalyard | installation | `component`: `gatehouse`, `goodshed`, `pointsman`, `roundhouse` or `signalbox`; `key`, the public half |
 
 - **A user gets permissions through groups only**, in each tenant separately.
 - **A new tenant** starts with the policies `admin`, `developer` and `viewer`, and a group `admins` with
   whoever made it. They are ordinary policies, so a tenant can change them.
 - **Whoever may push to goodshed** decides what a function does once that code is deployed. In a new tenant,
-  `admin` and `developer` may, and `viewer` may only pull. Tenants made before stationmaster knew goodshed keep
-  their policies: add `goodshed:*` to `developer` and `goodshed:PullImage` to `viewer` there.
+  `admin` and `developer` may, and `viewer` may only pull.
+- **Making something public** needs `gatehouse:OpenRoute`, which `admin` has and `developer` does not. Webhooks to
+  addresses outside the platform need `signalbox:OpenOutside`, which only operators have.
+- **An older tenant keeps its policies.** `admin` covers every action there is, also new ones. Add what is missing to
+  the others where that is wanted:
+
+  | Policy | In a tenant from before | Add |
+  |---|---|---|
+  | `developer` | version 0.3 | `goodshed:*` |
+  | `developer` | version 0.4 | `signalbox:Read*`, `gatehouse:CallRoute`, `gatehouse:PutRoute`, `gatehouse:ReadRoute`, `gatehouse:DeleteRoute` |
+  | `viewer` | version 0.3 | `goodshed:PullImage` |
+
+- **The name of a tenant** is up to 63 lowercase letters and digits, with `-` between them. A tenant from before
+  version 0.4 whose name starts or ends with `-` goes on, but can have nothing in goodshed. Names cannot be changed, so
+  make a new tenant for that.
 - **An operator** manages the installation and may do nothing inside a tenant, unless one of its groups
   has them.
 - **Whoever may change policies, groups or accounts** in a tenant can give themselves everything in it. A
@@ -113,8 +127,9 @@ written and decided.
    ```
 
 It connects by itself within a minute, and `GET /v1/component/roundhouse` shows its `status`. Until it has
-connected once, it answers `503` to everyone. After that it decides with its own copy, which holds only
-the policies that concern it, so it goes on while stationmaster is down. A change reaches it at once.
+connected once, it answers `503` to everyone. After that it decides with its own copy, so it goes on while
+stationmaster is down. A change reaches it at once. The copy holds only the policies that concern it: those
+with its own actions, and for signalbox also those about functions, subscriptions and routes.
 
 If `refused` in the `status` is not empty, the component could not read a policy, perhaps because it is
 older than stationmaster. It then keeps to the policy's last version, so update the component.
@@ -151,7 +166,7 @@ Each needs a permission, such as `stationmaster:PutGroup` on `stationmaster:shop
 | Status | Why |
 |---|---|
 | 400 | there is something wrong with the request; the answer says what |
-| 401 | the token is missing or not valid, or a clock is wrong |
+| 401 | the token is missing or not valid, or a clock is wrong; with `WWW-Authenticate: Bearer` |
 | 403 | no permission; the log says which policy decided |
 | 404 | there is no such thing |
 | 409 | something else still names it |

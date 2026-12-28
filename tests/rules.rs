@@ -129,6 +129,7 @@ fn deny(action: &str, resource: &str) -> Value {
 const RESIZE: &str = "roundhouse:shop:function/resize";
 const IMAGES: &str = "goodshed:shop:repository/resize";
 const CALL: &str = "roundhouse:CallFunction";
+const ROUTE: &str = "gatehouse:shop:route/orders";
 
 #[test]
 fn everything_is_there_after_a_restart() {
@@ -194,6 +195,37 @@ fn the_ready_made_policies_give_what_they_say() {
             [false; 3],
         ),
         ("roundhouse:PutFunction", RESIZE, [true, true, false]),
+        (
+            "pointsman:PutSubscription",
+            "pointsman:shop:subscription/s",
+            [true, true, false],
+        ),
+        // Its second permission is that of an operator.
+        (
+            "pointsman:PutDestination",
+            "pointsman:shop:destination/d",
+            [true, true, false],
+        ),
+        ("signalbox:OpenOutside", "signalbox::outside", [false; 3]),
+        ("signalbox:PutQuota", "signalbox::quota/shop", [false; 3]),
+        ("signalbox:ReadUsage", "signalbox:shop:usage", [true; 3]),
+        ("signalbox:ReadChanges", "signalbox:shop:changes", [true; 3]),
+        ("gatehouse:CallRoute", ROUTE, [true, true, false]),
+        ("gatehouse:PutRoute", ROUTE, [true, true, false]),
+        ("gatehouse:DeleteRoute", ROUTE, [true, true, false]),
+        ("gatehouse:ReadRoute", ROUTE, [true; 3]),
+        // Makes something public.
+        ("gatehouse:OpenRoute", ROUTE, [true, false, false]),
+        (
+            "gatehouse:OpenRoute",
+            "gatehouse:billing:route/orders",
+            [false; 3],
+        ),
+        (
+            "gatehouse:PutHost",
+            "gatehouse::host/shop.example",
+            [false; 3],
+        ),
         (
             "pointsman:SendEvent",
             "pointsman:shop:events",
@@ -265,6 +297,32 @@ fn an_operator_manages_the_installation_and_not_the_tenants() {
     station
         .put(second, "limit/shop", deny("*", RESIZE))
         .unwrap();
+    for (action, installation, tenant) in [
+        (
+            "signalbox:OpenOutside",
+            "signalbox::outside",
+            "signalbox:shop:outside",
+        ),
+        (
+            "signalbox:PutQuota",
+            "signalbox::quota/shop",
+            "signalbox:shop:quota/shop",
+        ),
+        (
+            "signalbox:AcceptComponent",
+            "signalbox::component/c",
+            "signalbox:shop:component/c",
+        ),
+        (
+            "gatehouse:PutHost",
+            "gatehouse::host/h",
+            "gatehouse:shop:host/h",
+        ),
+        ("gatehouse:OpenRoute", "gatehouse::route/r", ROUTE),
+    ] {
+        assert!(station.may(second, action, installation), "{action}");
+        assert!(!station.may(second, action, tenant), "{action}");
+    }
     not_allowed(station.get(second, "shop:policy/admin"));
     not_allowed(station.put(second, "shop:group/admins", json!({"members": [second]})));
     not_allowed(station.delete(second, "shop:group/developers"));
@@ -519,8 +577,9 @@ fn only_what_exists_can_be_named() {
         "belongs to a tenant",
     );
     wrong(put("shop:user/u", json!({})), "belongs to no tenant");
-    wrong(put("tenant/Shop", json!({})), "lower-case");
-    wrong(put("tenant/a.b", json!({})), "lower-case");
+    for name in ["Shop", "a.b", "-shop", "shop-", "-", &"a".repeat(64)] {
+        wrong(put(&format!("tenant/{name}"), json!({})), "lowercase");
+    }
     wrong(put("user/a b", json!({})), "not a name");
     wrong(put("shop:account/a", json!({"key": "a"})), "64");
     wrong(
@@ -714,6 +773,36 @@ fn a_database_of_the_first_version_is_brought_up_to_date() {
     drop(db);
     let newer = State::open(directory.path()).err().unwrap();
     assert!(newer.contains("newer version"), "{newer}");
+}
+
+#[test]
+fn a_tenant_from_before_a_rule_for_names_goes_on() {
+    let Station { state, directory } = Station::new();
+    drop(state);
+    // As an earlier version made it.
+    let db = rusqlite::Connection::open(directory.path().join("stationmaster.db")).unwrap();
+    db.execute_batch(
+        "INSERT INTO things SELECT replace(name, 'shop', 'shop-'),
+             replace(spec, ':shop:', ':shop-:'), revision FROM things WHERE name LIKE '%shop%';",
+    )
+    .unwrap();
+    drop(db);
+    let state = State::open(directory.path()).unwrap();
+    let station = Station { state, directory };
+    // The file that it was made with can be applied again, and what is in it can change.
+    station.put(OPS, "tenant/shop-", json!({})).unwrap();
+    let account = json!({"key": key('c'), "policies": ["developer"]});
+    station.put(OPS, "shop-:account/ci", account).unwrap();
+    let ci = "stationmaster:shop-:account/ci";
+    let station = station.reopened();
+    assert!(station.may(ci, CALL, "roundhouse:shop-:function/f"));
+    assert!(!station.may(ci, CALL, RESIZE));
+    for thing in ["account/ci", "group/developers"] {
+        station.delete(OPS, &format!("shop-:{thing}")).unwrap();
+    }
+    station.delete(OPS, "tenant/shop-").unwrap();
+    // Gone is gone.
+    wrong(station.put(OPS, "tenant/shop-", json!({})), "lowercase");
 }
 
 #[test]

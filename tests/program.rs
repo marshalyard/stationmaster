@@ -94,7 +94,9 @@ fn a_stranger_learns_nothing() {
     ];
     for headers in &wrong {
         for path in ["/v1/user", "/v1/tenants/none/group/g", "/nothing"] {
-            assert_eq!(station.send("GET", path, headers, "").0, 401, "{headers}");
+            let (status, answer) = station.send("GET", path, headers, "");
+            assert_eq!(status, 401, "{headers}");
+            assert!(answer.contains("www-authenticate: Bearer\r\n"), "{answer}");
         }
         assert_eq!(station.send("PUT", "/v1/user/me", headers, "{}").0, 401);
     }
@@ -233,7 +235,7 @@ fn the_command_line_says_what_is_missing() {
     assert!(!PathBuf::from(station.path("none.key")).exists());
     assert_eq!(station.command(&["serve"]).status.code(), Some(2));
     let said = failed(&station.command(&["token", "--for", "goodshet"]));
-    assert!(said.contains("there are goodshed, pointsman"), "{said}");
+    assert!(said.contains("there are gatehouse, goodshed"), "{said}");
     ok(&station.command(&["check", &station.path("config.yaml")]));
     let example = concat!(env!("CARGO_MANIFEST_DIR"), "/stationmaster.example.yaml");
     ok(&station.command(&["check", example]));

@@ -174,12 +174,13 @@ async fn components_learn_of_changes_and_go_on_alone() {
         &[&component("roundhouse").unwrap()],
         SHORT,
     );
-    let mut headers =
-        http::HeaderMap::from_iter([(telegraph::identity::HEADER, token.parse().unwrap())]);
-    assert_eq!(
-        roundhouse.guard.caller(&mut headers, false).unwrap(),
-        destination.name
-    );
+    // It hears of that key at about the time at which pointsman connects.
+    until("pointsman is known", || {
+        let token = token.parse().unwrap();
+        let mut headers = http::HeaderMap::from_iter([(telegraph::identity::HEADER, token)]);
+        roundhouse.guard.caller(&mut headers, false).ok() == Some(destination.name.clone())
+    })
+    .await;
 
     // Each has only the policies that concern it.
     until("both copies", || {
@@ -384,4 +385,119 @@ async fn a_printed_token_signs_in_to_goodshed() {
     let refusal = house.guard.signed_in(Some(&token)).unwrap_err();
     assert_eq!(refusal.status(), 401);
     assert_eq!(as_house().unwrap(), ci.name);
+}
+
+/// One tenant with an account, and policies that each hold one action.
+fn with_policies(start: &str, actions: &[(&str, &str)]) -> String {
+    let mut all = String::from("kind: Tenant\nname: shop\n---\n");
+    let mut names = Vec::new();
+    for (name, action) in actions {
+        all += &format!("kind: Policy\nname: {name}\ntenant: shop\nstatements: [{{ effect: allow, actions: ['{action}'], resources: ['*:shop:*'] }}]\n---\n");
+        names.push(*name);
+    }
+    all + &format!("{start}policies: [{}]\n---\n", names.join(", "))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn signalbox_knows_who_may_change_what_others_run() {
+    let station = Station::new();
+    let signalbox = Component::new(&station, "signalbox").await;
+    let goodshed = Component::new(&station, "goodshed").await;
+    let (ci, start) = account(&station, "ci");
+    let policies = [
+        ("deploy", "roundhouse:PutFunction"),
+        ("subscribe", "pointsman:*Subscription"),
+        ("open", "gatehouse:OpenRoute"),
+        ("usage", "signalbox:ReadUsage"),
+        ("pass", "stationmaster:PassRole"),
+        ("read", "*:Read*"),
+        ("group", "stationmaster:PutGroup"),
+        // Nothing that signalbox decides on, and applied last.
+        ("push", "goodshed:PushImage"),
+    ];
+    let documents = with_policies(&start, &policies);
+    ok(&station.apply(&format!(
+        "{documents}{}{}",
+        signalbox.document(),
+        goodshed.document()
+    )));
+    let asked = |action, resource| signalbox.asked(&ci, action, resource);
+    until("the policies", || {
+        asked("roundhouse:PutFunction", RESIZE) == 200
+    })
+    .await;
+    for (action, resource) in [
+        (
+            "pointsman:DeleteSubscription",
+            "pointsman:shop:subscription/s",
+        ),
+        ("gatehouse:OpenRoute", "gatehouse:shop:route/r"),
+        ("signalbox:ReadUsage", "signalbox:shop:usage"),
+        ("stationmaster:PassRole", "stationmaster:shop:role/r"),
+    ] {
+        assert_eq!(asked(action, resource), 200, "{action}");
+    }
+    assert_eq!(asked("roundhouse:DeleteFunction", RESIZE), 403);
+    assert_eq!(
+        asked("roundhouse:PutFunction", "roundhouse:billing:function/f"),
+        403
+    );
+    let push = ("goodshed:PushImage", "goodshed:shop:repository/r");
+    until("a push", || goodshed.asked(&ci, push.0, push.1) == 200).await;
+    // What counts already is written a moment later.
+    until("both copies", || {
+        signalbox.copy().contains("policy/read") && goodshed.copy().contains("policy/push")
+    })
+    .await;
+    for (policy, _) in policies {
+        let named = format!("\"name\":\"stationmaster:shop:policy/{policy}\"");
+        let needed = !["push", "group"].contains(&policy);
+        assert_eq!(signalbox.copy().contains(&named), needed, "{policy}");
+        // It has an action for every component, for all that anyone can tell.
+        let needed = ["push", "read"].contains(&policy);
+        assert_eq!(goodshed.copy().contains(&named), needed, "{policy}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn gatehouse_signs_for_its_routes() {
+    let station = Station::new();
+    let gatehouse = Component::new(&station, "gatehouse").await;
+    let roundhouse = Component::new(&station, "roundhouse").await;
+    let (ci, start) = account(&station, "ci");
+    let documents = with_policies(&start, &[("route", "gatehouse:CallRoute")]);
+    ok(&station.apply(&format!(
+        "{documents}{}{}",
+        gatehouse.document(),
+        roundhouse.document()
+    )));
+    let route = "gatehouse:shop:route/orders";
+    until("a call from outside", || {
+        gatehouse.asked(&ci, "gatehouse:CallRoute", route) == 200
+    })
+    .await;
+    let call = |own: &str, function: &str| {
+        let me = gatehouse.guard.identity();
+        let to = component("roundhouse").unwrap();
+        let token = me.token(&name(own), &[&to], SHORT);
+        let mut headers =
+            http::HeaderMap::from_iter([(telegraph::identity::HEADER, token.parse().unwrap())]);
+        let caller = match roundhouse.guard.caller(&mut headers, false) {
+            Ok(caller) => caller,
+            Err(refusal) => return refusal.status().as_u16(),
+        };
+        let resource = name(function);
+        let ask = Ask {
+            caller: &caller,
+            action: CALL,
+            resource: &resource,
+            facts: &[],
+        };
+        let allowed = roundhouse.guard.allow(&ask, None);
+        allowed.map_or_else(|refusal| refusal.status().as_u16(), |()| 200)
+    };
+    // No policy is needed for a function of the route's own tenant.
+    until("a call", || call(route, RESIZE) == 200).await;
+    assert_eq!(call(route, "roundhouse:billing:function/f"), 403);
+    assert_eq!(call("pointsman:shop:destination/d", RESIZE), 401);
 }

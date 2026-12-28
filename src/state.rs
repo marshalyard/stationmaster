@@ -78,16 +78,13 @@ struct Fed {
 }
 
 impl Fed {
-    /// Whether this component needs to know this. It learns of policies only if they have actions of
-    /// its own.
+    /// Whether this component needs to know this. It learns of policies only if they have actions that
+    /// it decides on.
     fn needs(&self, entry: &Entry) -> bool {
         let Some(policy) = &entry.policy else {
             return true;
         };
-        let its_own = |action: &String| {
-            let component = action.split(':').next().unwrap_or_default();
-            catalog::fits(component, &self.component)
-        };
+        let its_own = |action: &String| catalog::decides_on(&self.component, action);
         policy
             .statements
             .iter()
