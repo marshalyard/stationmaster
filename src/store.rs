@@ -96,6 +96,13 @@ impl Store {
         store::changes(&self.0, tenant, after, PAGE).map_err(text)
     }
 
+    /// Whether anything was ever kept under this name.
+    pub fn was_there(&self, name: &Name) -> Result<bool, String> {
+        let ever = "SELECT EXISTS (SELECT 1 FROM changes WHERE name = ?1)";
+        let ever = self.0.query_row(ever, [name.as_str()], |row| row.get(0));
+        ever.map_err(text)
+    }
+
     pub fn identity(&self) -> Result<String, String> {
         store::identity(&self.0).map_err(text)
     }

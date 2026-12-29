@@ -94,6 +94,8 @@ installation.
 - **The name of a tenant** is up to 63 lowercase letters and digits, with `-` between them. A tenant from before
   version 0.4 whose name starts or ends with `-` goes on, but can have nothing in goodshed. Names cannot be changed, so
   make a new tenant for that.
+- **A name is used only once.** A deleted tenant's name is refused for a new one, as other components may still keep
+  things under it.
 - **An operator** manages the installation and may do nothing inside a tenant, unless one of its groups
   has them.
 - **Whoever may change policies, groups or accounts** in a tenant can give themselves everything in it. A

@@ -306,6 +306,11 @@ impl State {
         all.model.check_put(&name, &spec)?;
         let before = all.model.0.get(&name).map(|stored| &stored.spec);
         let is_new = before.is_none();
+        // What the components keep for a tenant is under its name, and would go to the next.
+        if is_new && kind == Kind::Tenant && all.store.was_there(&name).map_err(Problem::Failed)? {
+            let problem = format!("there was a tenant {own} before, and a name is used only once");
+            return Err(Refusal::Conflict(problem).into());
+        }
         if before != Some(&spec) {
             let mut edits = vec![(name.clone(), Some(spec))];
             if is_new && kind == Kind::Tenant {

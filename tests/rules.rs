@@ -666,6 +666,28 @@ fn every_change_is_recorded() {
 }
 
 #[test]
+fn the_name_of_a_deleted_tenant_is_not_used_again() {
+    let station = Station::new();
+    station.delete(OPS, "tenant/billing").unwrap();
+    // What other components still keep under the name would go to whoever got it.
+    conflict(
+        station.put(OPS, "tenant/billing", json!({})),
+        "was a tenant",
+    );
+    let station = station.reopened();
+    conflict(
+        station.put(OPS, "tenant/billing", json!({})),
+        "was a tenant",
+    );
+    let missing = Err(Problem::Refused(Refusal::Missing));
+    assert_eq!(station.get(OPS, "tenant/billing"), missing);
+    // A name that begins the same is another one, and one that is there can be put again.
+    station.put(OPS, "tenant/billing2", json!({})).unwrap();
+    station.put(OPS, "tenant/bill", json!({})).unwrap();
+    station.put(OPS, "tenant/shop", json!({})).unwrap();
+}
+
+#[test]
 fn a_new_tenant_does_not_see_an_earlier_one() {
     let station = Station::new();
     station
@@ -673,6 +695,15 @@ fn a_new_tenant_does_not_see_an_earlier_one() {
         .unwrap();
     station.delete(OPS, "billing:policy/secret-plan").unwrap();
     station.delete(OPS, "tenant/billing").unwrap();
+    // As in a database from before a name was used only once.
+    let Station { state, directory } = station;
+    drop(state);
+    let db = rusqlite::Connection::open(directory.path().join("stationmaster.db")).unwrap();
+    db.execute_batch("UPDATE changes SET name = name || '-' WHERE name LIKE '%tenant/billing';")
+        .unwrap();
+    drop(db);
+    let state = State::open(directory.path()).unwrap();
+    let station = Station { state, directory };
     station.put(OPS, "tenant/billing", json!({})).unwrap();
     let changes = station.state.changes(&name(OPS), "billing", 0).unwrap();
     assert_eq!(changes.as_array().unwrap().len(), 4);
