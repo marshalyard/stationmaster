@@ -5,7 +5,7 @@ use telegraph::access::Statement;
 
 /// The component that owns a resource names its actions. signalbox checks those that change what is
 /// declared, and the owner checks the others.
-const ACTIONS: [&str; 59] = [
+const ACTIONS: [&str; 60] = [
     "gatehouse:CallRoute",
     "gatehouse:PutRoute",
     "gatehouse:OpenRoute",
@@ -17,6 +17,7 @@ const ACTIONS: [&str; 59] = [
     "goodshed:PullImage",
     "goodshed:PushImage",
     "goodshed:DeleteImage",
+    "logbook:SearchLines",
     "pointsman:SendEvent",
     "pointsman:PutSubscription",
     "pointsman:DeleteSubscription",
@@ -67,9 +68,10 @@ const ACTIONS: [&str; 59] = [
     "stationmaster:PassRole",
 ];
 
-const COMPONENTS: [&str; 6] = [
+const COMPONENTS: [&str; 7] = [
     "gatehouse",
     "goodshed",
+    "logbook",
     "pointsman",
     "roundhouse",
     "signalbox",
@@ -77,9 +79,10 @@ const COMPONENTS: [&str; 6] = [
 ];
 
 /// The components that connect here, each with the kind of what it signs for, if anything.
-const CONNECTED: [(&str, Option<&str>); 5] = [
+const CONNECTED: [(&str, Option<&str>); 6] = [
     ("gatehouse", Some("route")),
     ("goodshed", None),
+    ("logbook", None),
     ("pointsman", Some("destination")),
     ("roundhouse", Some("function")),
     ("signalbox", None),

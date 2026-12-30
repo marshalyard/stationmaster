@@ -198,6 +198,8 @@ fn the_ready_made_policies_give_what_they_say() {
         ("goodshed:PullImage", IMAGES, [true, true, true]),
         ("goodshed:PushImage", IMAGES, [true, true, false]),
         ("goodshed:DeleteImage", IMAGES, [true, true, false]),
+        // Reading what a function logged. Not for a viewer, who may read everything else.
+        ("logbook:SearchLines", RESIZE, [true, true, false]),
         (
             "goodshed:PullImage",
             "goodshed:billing:repository/resize",

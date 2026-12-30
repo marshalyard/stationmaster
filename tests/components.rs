@@ -399,6 +399,19 @@ fn with_policies(start: &str, actions: &[(&str, &str)]) -> String {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn logbook_learns_who_may_read_lines() {
+    let station = Station::new();
+    let logbook = Component::new(&station, "logbook").await;
+    let (ci, start) = account(&station, "ci");
+    let tenant = "kind: Tenant\nname: shop\n---\n";
+    let developer = format!("{start}policies: [developer]\n");
+    let yaml = format!("{}{tenant}{developer}", logbook.document());
+    ok(&station.apply(&yaml));
+    let asked = || logbook.asked(&ci, "logbook:SearchLines", RESIZE);
+    until("logbook knows that ci may read", || asked() == 200).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn signalbox_knows_who_may_change_what_others_run() {
     let station = Station::new();
     let signalbox = Component::new(&station, "signalbox").await;

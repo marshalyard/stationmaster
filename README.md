@@ -73,13 +73,15 @@ installation.
 | `Group` | either | `members`: users by short name, accounts by whole name; `policies` |
 | `Account`, a program or an operator | either | `key`, the public half; `policies` |
 | `Role` | tenant | `policies`; `used_by`, who may have it |
-| `Component`, a program of marshalyard | installation | `component`: `gatehouse`, `goodshed`, `pointsman`, `roundhouse` or `signalbox`; `key`, the public half |
+| `Component`, a program of marshalyard | installation | `component`: `gatehouse`, `goodshed`, `logbook`, `pointsman`, `roundhouse` or `signalbox`; `key`, the public half |
 
 - **A user gets permissions through groups only**, in each tenant separately.
 - **A new tenant** starts with the policies `admin`, `developer` and `viewer`, and a group `admins` with
   whoever made it. They are ordinary policies, so a tenant can change them.
 - **Whoever may push to goodshed** decides what a function does once that code is deployed. In a new tenant,
   `admin` and `developer` may, and `viewer` may only pull.
+- **Reading logs** needs `logbook:SearchLines` on what wrote them, which `admin` and `developer` have. It is not
+  named `Read…`, so that `viewer`, which may read everything else, does not have it.
 - **Making something public** needs `gatehouse:OpenRoute`, which `admin` has and `developer` does not. Webhooks to
   addresses outside the platform need `signalbox:OpenOutside`, which only operators have.
 - **An older tenant keeps its policies.** `admin` covers every action there is, also new ones. Add what is missing to
@@ -89,6 +91,7 @@ installation.
   |---|---|---|
   | `developer` | version 0.3 | `goodshed:*` |
   | `developer` | version 0.4 | `signalbox:Read*`, `gatehouse:CallRoute`, `gatehouse:PutRoute`, `gatehouse:ReadRoute`, `gatehouse:DeleteRoute` |
+  | `developer` | from before logbook | `logbook:SearchLines` |
   | `viewer` | version 0.3 | `goodshed:PullImage` |
 
 - **The name of a tenant** is up to 63 lowercase letters and digits, with `-` between them. A tenant from before

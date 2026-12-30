@@ -400,7 +400,7 @@ impl Model {
                 // outside need more than `pointsman:*`, which only operators have.
                 "actions": ["gatehouse:CallRoute", "gatehouse:PutRoute",
                             "gatehouse:ReadRoute", "gatehouse:DeleteRoute",
-                            "goodshed:*", "pointsman:*", "roundhouse:*",
+                            "goodshed:*", "logbook:SearchLines", "pointsman:*", "roundhouse:*",
                             "signalbox:Read*", "stationmaster:Read*", "stationmaster:Explain",
                             "stationmaster:PassRole"]}]),
             json!([{"effect": "allow", "resources": [all],
