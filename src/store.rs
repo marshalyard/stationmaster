@@ -1,8 +1,10 @@
 //! The SQLite file: what there is now, and a record of every change.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use rusqlite::{params, Connection};
+use serde_json::json;
 use telegraph::identity::Name;
 pub use telegraph::store::Change;
 use telegraph::store::{self, CHANGES, IDENTITY};
@@ -17,6 +19,33 @@ const TABLES: &str = "
     ) STRICT, WITHOUT ROWID;
 ";
 
+/// The tenants that were deleted. A row stays for good, as components are told of it for good.
+const DELETIONS: &str = "
+    CREATE TABLE deletions (
+        tenant TEXT PRIMARY KEY,
+        -- Of the change that components are told of.
+        revision INTEGER NOT NULL,
+        -- Every component has removed its part.
+        gone INTEGER NOT NULL
+    ) STRICT, WITHOUT ROWID;
+    -- Which components have said so, while the others are waited for.
+    CREATE TABLE removed (
+        tenant TEXT NOT NULL,
+        component TEXT NOT NULL,
+        PRIMARY KEY (tenant, component)
+    ) STRICT, WITHOUT ROWID;
+";
+
+/// A tenant that was deleted.
+#[derive(Clone, Debug, Default)]
+pub struct Deletion {
+    /// Of the change that components are told of.
+    pub revision: u64,
+    pub gone: bool,
+    /// The components that have removed their part.
+    pub removed: BTreeSet<String>,
+}
+
 /// The most changes that are given at once.
 const PAGE: usize = 100;
 
@@ -30,7 +59,7 @@ impl Store {
     /// until this one ends, as each keeps in memory what is in it.
     pub fn open(directory: &Path) -> Result<Self, String> {
         let path = directory.join("stationmaster.db");
-        let versions: &[&[&str]] = &[&[TABLES, CHANGES], &[IDENTITY]];
+        let versions: &[&[&str]] = &[&[TABLES, CHANGES], &[IDENTITY], &[DELETIONS]];
         store::open(&path, "stationmaster", versions).map(Self)
     }
 
@@ -57,12 +86,14 @@ impl Store {
         Ok(model)
     }
 
-    /// Makes all of these changes or none, and gives `model` as it is then.
+    /// Makes all of these changes or none, and gives `model` as it is then. With `deletes`, that
+    /// tenant is also noted as deleted, under a change of its own.
     pub fn save(
         &mut self,
         model: &Model,
         who: &str,
         edits: Vec<Edit>,
+        deletes: Option<(&str, &Name)>,
         check: impl FnOnce(&Model) -> Result<(), String>,
     ) -> Result<Model, String> {
         let mut new = model.clone();
@@ -86,9 +117,57 @@ impl Store {
                 }
             }
         }
+        if let Some((tenant, name)) = deletes {
+            let what = json!({ "deletion": tenant });
+            let revision = store::record(&change, who, name, None, Some(&what)).map_err(text)?;
+            let put = "INSERT INTO deletions VALUES (?1, ?2, 0)";
+            change
+                .execute(put, params![tenant, revision])
+                .map_err(text)?;
+        }
         check(&new)?;
         change.commit().map_err(text)?;
         Ok(new)
+    }
+
+    pub fn deletions(&self) -> Result<BTreeMap<String, Deletion>, String> {
+        let mut all = BTreeMap::new();
+        let deleted = "SELECT tenant, revision, gone FROM deletions";
+        let mut deleted = self.0.prepare(deleted).map_err(text)?;
+        let rows = deleted.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)));
+        for row in rows.map_err(text)? {
+            let (tenant, revision, gone): (String, u64, bool) = row.map_err(text)?;
+            let deletion = Deletion {
+                revision,
+                gone,
+                ..Deletion::default()
+            };
+            all.insert(tenant, deletion);
+        }
+        let removed = "SELECT tenant, component FROM removed";
+        let mut removed = self.0.prepare(removed).map_err(text)?;
+        let rows = removed.query_map([], |row| Ok((row.get(0)?, row.get(1)?)));
+        for row in rows.map_err(text)? {
+            let (tenant, component): (String, String) = row.map_err(text)?;
+            if let Some(deletion) = all.get_mut(&tenant) {
+                deletion.removed.insert(component);
+            }
+        }
+        Ok(all)
+    }
+
+    /// Notes that a component has removed its part of a deleted tenant.
+    pub fn removed(&self, tenant: &str, component: &str) -> Result<(), String> {
+        let put = "INSERT OR IGNORE INTO removed VALUES (?1, ?2)";
+        let put = self.0.execute(put, [tenant, component]);
+        put.map(|_| ()).map_err(text)
+    }
+
+    /// Notes that nothing of a deleted tenant is left.
+    pub fn gone(&self, tenant: &str) -> Result<(), String> {
+        let update = "UPDATE deletions SET gone = 1 WHERE tenant = ?1";
+        let update = self.0.execute(update, [tenant]);
+        update.map(|_| ()).map_err(text)
     }
 
     /// The changes in a tenant after a revision, oldest first.

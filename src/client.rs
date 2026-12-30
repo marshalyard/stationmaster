@@ -1,5 +1,7 @@
 //! The commands that talk to a running stationmaster.
 
+use std::time::Duration;
+
 use http::{Method, StatusCode};
 use serde_json::{json, Map, Value};
 use telegraph::client::{account, Api};
@@ -66,6 +68,9 @@ pub fn token(env: &dyn Fn(&str) -> Option<String>, audience: &str) -> Result<Str
 /// A stationmaster, and who asks it.
 pub struct Client(Api);
 
+/// Between two looks at whether a tenant is gone.
+const LOOK_EVERY: Duration = Duration::from_secs(1);
+
 impl Client {
     pub fn new(env: &dyn Fn(&str) -> Option<String>) -> Result<Self, String> {
         let url = env("STATIONMASTER_URL").unwrap_or_else(|| "http://localhost:8060".into());
@@ -107,6 +112,47 @@ impl Client {
         Ok(())
     }
 
+    /// Deletes a tenant for which `typed` is what was typed to confirm it, and waits until it is gone,
+    /// telling `say` of each line.
+    pub async fn delete_tenant(
+        &self,
+        tenant: &str,
+        typed: &str,
+        say: &mut dyn FnMut(String),
+    ) -> Result<(), String> {
+        if typed != tenant {
+            return Err("that is not the name: nothing was deleted".into());
+        }
+        let path = format!("/v1/tenant/{tenant}?confirm={tenant}");
+        let (mut status, mut text) = self.send(Method::DELETE, &path, &Value::Null).await?;
+        let mut waited = String::new();
+        loop {
+            match status {
+                StatusCode::NO_CONTENT => break,
+                // It was waited for, and is no longer there.
+                StatusCode::NOT_FOUND if !waited.is_empty() => break,
+                StatusCode::OK | StatusCode::ACCEPTED => {}
+                _ => return Err(format!("{text} ({})", status.as_u16())),
+            }
+            let now = waiting(&text)?;
+            if now != waited {
+                say(now.clone());
+                waited = now;
+            }
+            tokio::time::sleep(LOOK_EVERY).await;
+            let path = format!("/v1/tenant/{tenant}");
+            (status, text) = self.send(Method::GET, &path, &Value::Null).await?;
+        }
+        say(format!("deleted      {tenant}"));
+        let variables = tenant.to_ascii_uppercase().replace('-', "_");
+        say(format!(
+            "\nStill yours to remove: variables that start with TENANT_{variables}__ in the files of \
+             roundhouse,\nand functions or destinations of this tenant that are written in the config \
+             of roundhouse or pointsman."
+        ));
+        Ok(())
+    }
+
     /// Lets a component take what stationmaster has now, after a backup was restored.
     pub async fn accept(&self, component: &str) -> Result<(), String> {
         let path = format!("/v1/component/{component}/accept");
@@ -127,6 +173,31 @@ impl Client {
         println!("{}", answer["reason"].as_str().unwrap_or_default());
         Ok(())
     }
+}
+
+/// What a tenant that is being deleted waits for, from how it is shown. The reason is given when it is
+/// not the usual one.
+fn waiting(shown: &str) -> Result<String, String> {
+    let shown: Value = serde_json::from_str(shown).map_err(|problem| problem.to_string())?;
+    let all = shown["status"]["waiting"].as_array();
+    let all: Vec<(&str, &str)> = all
+        .into_iter()
+        .flatten()
+        .map(|one| {
+            let component = one["component"].as_str().unwrap_or_default();
+            let component = component.rsplit('/').next().unwrap_or_default();
+            (component, one["reason"].as_str().unwrap_or_default())
+        })
+        .collect();
+    let names: Vec<&str> = all.iter().map(|(component, _)| *component).collect();
+    let mut lines = format!("waiting for  {}", names.join(", "));
+    for (component, reason) in all {
+        let usual = ["removing what the tenant had", "it has not answered yet"];
+        if !usual.contains(&reason) {
+            lines = format!("{lines}\n             {component}: {reason}");
+        }
+    }
+    Ok(lines)
 }
 
 /// What `explain` was asked. `args` are the action, the resource and any facts, such as

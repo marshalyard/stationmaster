@@ -96,6 +96,12 @@ installation.
   make a new tenant for that.
 - **A name is used only once.** A deleted tenant's name is refused for a new one, as other components may still keep
   things under it.
+- **Deleting a tenant removes all it has:** `stationmaster delete tenant shop` asks you to type the name. Its accounts,
+  groups, roles, policies and limit go at once; users belong to the installation and stay. signalbox, pointsman and
+  goodshed then remove what they keep of it, and the tenant shows `deleting`, with what it waits for, until each that
+  is registered has. Removing a component's registration ends the wait for it. The tenant `default` cannot be deleted,
+  and only a backup brings one back. See the
+  [design](https://marshalyard.github.io/docs/design/tenant-deletion.html).
 - **An operator** manages the installation and may do nothing inside a tenant, unless one of its groups
   has them.
 - **Whoever may change policies, groups or accounts** in a tenant can give themselves everything in it. A
@@ -162,6 +168,7 @@ which the command line does for you. Bodies are JSON with the fields above.
 | the same without `/tenants/{tenant}` | what belongs to the installation |
 | `POST /v1/explain` | `caller`, `action`, `resource` and `facts`: is it allowed, and why |
 | `POST /v1/component/{name}/accept` | lets a component follow a [restored](#operating) database |
+| `DELETE /v1/tenant/{name}?confirm={name}` | a tenant with all it has; `204` once it is gone, or `202` with what it waits for |
 
 Each needs a permission, such as `stationmaster:PutGroup` on `stationmaster:shop:group/developers`.
 

@@ -67,6 +67,15 @@ impl Station {
         self.state.delete(&name(caller), tenant, kind, own)
     }
 
+    fn delete_tenant(
+        &self,
+        caller: &str,
+        tenant: &str,
+        confirm: &str,
+    ) -> Result<Option<Value>, Problem> {
+        self.state.delete_tenant(&name(caller), tenant, confirm)
+    }
+
     fn explain(&self, caller: &str, about: &str, action: &str, resource: &str) -> Done {
         let question = Question {
             caller: about.into(),
@@ -622,17 +631,9 @@ fn what_is_named_cannot_go() {
         station.put(OPS, "shop:role/r", json!({"policies": ["attached"]})),
         "policy of a resource",
     );
-    conflict(station.delete(OPS, "tenant/shop"), "shop still has");
+    wrong(station.delete(OPS, "tenant/shop"), "confirm");
     let missing = Err(Problem::Refused(Refusal::Missing));
     assert_eq!(station.delete(OPS, "shop:group/none"), missing);
-    // A tenant takes along what it started with.
-    station
-        .put(OPS, "limit/billing", deny("*", "*:billing:*"))
-        .unwrap();
-    station.delete(OPS, "tenant/billing").unwrap();
-    not_allowed(station.get(OPS, "billing:policy/admin"));
-    let missing = Err(Problem::Refused(Refusal::Missing));
-    assert_eq!(station.get(OPS, "limit/billing"), missing);
 }
 
 #[test]
@@ -668,7 +669,7 @@ fn every_change_is_recorded() {
 #[test]
 fn the_name_of_a_deleted_tenant_is_not_used_again() {
     let station = Station::new();
-    station.delete(OPS, "tenant/billing").unwrap();
+    station.delete_tenant(OPS, "billing", "billing").unwrap();
     // What other components still keep under the name would go to whoever got it.
     conflict(
         station.put(OPS, "tenant/billing", json!({})),
@@ -694,7 +695,7 @@ fn a_new_tenant_does_not_see_an_earlier_one() {
         .put(OPS, "billing:policy/secret-plan", deny("*", "*:billing:*"))
         .unwrap();
     station.delete(OPS, "billing:policy/secret-plan").unwrap();
-    station.delete(OPS, "tenant/billing").unwrap();
+    station.delete_tenant(OPS, "billing", "billing").unwrap();
     // As in a database from before a name was used only once.
     let Station { state, directory } = station;
     drop(state);
@@ -708,6 +709,99 @@ fn a_new_tenant_does_not_see_an_earlier_one() {
     let changes = station.state.changes(&name(OPS), "billing", 0).unwrap();
     assert_eq!(changes.as_array().unwrap().len(), 4);
     assert!(!changes.to_string().contains("secret-plan"));
+}
+
+#[test]
+fn a_tenant_is_deleted_with_all_that_is_in_it() {
+    let station = Station::new();
+    let account = json!({"key": key('b'), "policies": ["developer"]});
+    station
+        .put(OPS, "shop:account/ci", account.clone())
+        .unwrap();
+    station
+        .put(OPS, "shop:policy/own", allow(CALL, RESIZE))
+        .unwrap();
+    station
+        .put(OPS, "shop:role/runs", json!({"policies": ["own"]}))
+        .unwrap();
+    station
+        .put(OPS, "limit/shop", deny("*", "*:shop:*"))
+        .unwrap();
+    station.put(OPS, "tenant/shop2", json!({})).unwrap();
+    station
+        .put(OPS, "limit/shop2", deny("goodshed:*", "*:shop2:*"))
+        .unwrap();
+    let before = station.state.counts().1;
+
+    let gone = station.delete_tenant(OPS, "shop", "shop").unwrap();
+    // Nothing keeps anything of it, so it is gone at once.
+    assert_eq!(gone, None);
+    let missing = Err(Problem::Refused(Refusal::Missing));
+    for thing in ["tenant/shop", "limit/shop"] {
+        assert_eq!(station.get(OPS, thing), missing, "{thing}");
+    }
+    // Nobody may anything there any more, as the policies went with the rest.
+    for thing in [
+        "shop:account/ci",
+        "shop:policy/own",
+        "shop:role/runs",
+        "shop:group/developers",
+        "shop:policy/admin",
+    ] {
+        not_allowed(station.get(OPS, thing));
+    }
+    for thing in ["tenant/shop2", "limit/shop2", "user/mira"] {
+        station.get(OPS, thing).unwrap();
+    }
+    station.get(OPS, "shop2:policy/admin").unwrap();
+    // Its key can be given to another, and nothing can be made in it.
+    station.put(OPS, "billing:account/ci", account).unwrap();
+    not_allowed(station.put(OPS, "shop:account/ci", json!({"key": key('c')})));
+    wrong(
+        station.put(OPS, "limit/shop", deny("*", "*:shop:*")),
+        "no tenant shop",
+    );
+    conflict(station.put(OPS, "tenant/shop", json!({})), "was a tenant");
+    let changes = station.state.changes(&name(OPS), "", before).unwrap();
+    let changes = changes.to_string();
+    assert!(
+        changes.contains("stationmaster::deletion/shop"),
+        "{changes}"
+    );
+
+    let station = station.reopened();
+    conflict(station.put(OPS, "tenant/shop", json!({})), "was a tenant");
+    assert_eq!(station.get(OPS, "tenant/shop"), missing);
+    assert_eq!(
+        station.delete_tenant(OPS, "shop", "shop"),
+        Err(Problem::Refused(Refusal::Missing))
+    );
+}
+
+#[test]
+fn a_tenant_is_only_deleted_when_it_is_named_again_by_one_who_may() {
+    let station = Station::new();
+    let account = json!({"key": key('b'), "policies": ["admin"]});
+    station.put(OPS, "shop:account/ci", account).unwrap();
+    station.put(OPS, "tenant/default", json!({})).unwrap();
+    let before = station.state.counts().1;
+    for confirm in ["", "Shop", "shop2", "billing", "shop "] {
+        wrong(station.delete_tenant(OPS, "shop", confirm), "confirm");
+    }
+    // Also its own administrators may not.
+    for caller in [CI, MIRA, EVE] {
+        not_allowed(station.delete_tenant(caller, "shop", "shop"));
+    }
+    conflict(
+        station.delete_tenant(OPS, "default", "default"),
+        "cannot be deleted",
+    );
+    assert_eq!(
+        station.delete_tenant(OPS, "none", "none"),
+        Err(Problem::Refused(Refusal::Missing))
+    );
+    assert_eq!(station.state.counts().1, before);
+    station.get(OPS, "shop:account/ci").unwrap();
 }
 
 #[test]
@@ -791,8 +885,10 @@ fn a_database_of_the_first_version_is_brought_up_to_date() {
     let Station { state, directory } = station;
     drop(state);
     let db = rusqlite::Connection::open(directory.path().join("stationmaster.db")).unwrap();
-    db.execute_batch("DROP TABLE meta; PRAGMA user_version = 1;")
-        .unwrap();
+    db.execute_batch(
+        "DROP TABLE meta; DROP TABLE deletions; DROP TABLE removed; PRAGMA user_version = 1;",
+    )
+    .unwrap();
     drop(db);
     let state = State::open(directory.path()).unwrap();
     let station = Station { state, directory };
@@ -800,7 +896,7 @@ fn a_database_of_the_first_version_is_brought_up_to_date() {
     let Station { state, directory } = station;
     drop(state);
     let db = rusqlite::Connection::open(directory.path().join("stationmaster.db")).unwrap();
-    db.execute_batch("PRAGMA user_version = 3;").unwrap();
+    db.execute_batch("PRAGMA user_version = 4;").unwrap();
     drop(db);
     let newer = State::open(directory.path()).err().unwrap();
     assert!(newer.contains("newer version"), "{newer}");
@@ -831,7 +927,7 @@ fn a_tenant_from_before_a_rule_for_names_goes_on() {
     for thing in ["account/ci", "group/developers"] {
         station.delete(OPS, &format!("shop-:{thing}")).unwrap();
     }
-    station.delete(OPS, "tenant/shop-").unwrap();
+    station.delete_tenant(OPS, "shop-", "shop-").unwrap();
     // Gone is gone.
     wrong(station.put(OPS, "tenant/shop-", json!({})), "lowercase");
 }

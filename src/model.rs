@@ -357,18 +357,9 @@ impl Model {
         };
         let mut all = Vec::new();
         if kind == Kind::Tenant {
-            for inside in self.0.keys().filter(|other| other.tenant() == own) {
-                let ready_made = match parts(inside) {
-                    Some((Kind::Policy, policy)) => READY_MADE.contains(&policy),
-                    Some((Kind::Group, group)) => group == ADMINS,
-                    _ => false,
-                };
-                if !ready_made {
-                    let problem = format!("{own} still has {inside}");
-                    return Err(Refusal::Conflict(problem));
-                }
-                all.push(inside.clone());
-            }
+            // All of it goes. Who may ask for that has confirmed it.
+            let inside = self.0.keys().filter(|other| other.tenant() == own);
+            all.extend(inside.cloned());
             let limit = self::name("", Kind::Limit, own).map_err(Refusal::Wrong)?;
             all.extend(self.0.contains_key(&limit).then_some(limit));
         } else {

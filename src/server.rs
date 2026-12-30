@@ -26,6 +26,7 @@ use crate::state::{Problem, State};
 const MAX_CONNECTIONS: usize = 128;
 const MAX_BODY: usize = 256 * 1024;
 const BODY_TIMEOUT: Duration = Duration::from_secs(30);
+const SETTLE_EVERY: Duration = Duration::from_secs(1);
 
 pub struct Server {
     listener: TcpListener,
@@ -78,6 +79,7 @@ impl Server {
     /// progress have been answered.
     pub async fn run_until(self, stop: impl Future<Output = ()>) {
         let shared = self.shared;
+        let settling = tokio::spawn(settle(shared.clone()));
         let closing = shared.clone();
         let stop = async move {
             stop.await;
@@ -88,6 +90,17 @@ impl Server {
             async move { respond(&shared, request).await }
         })
         .await;
+        settling.abort();
+    }
+}
+
+/// Notes what components say of deletions also when nobody asks. Never returns.
+async fn settle(shared: Arc<Shared>) {
+    loop {
+        tokio::time::sleep(SETTLE_EVERY).await;
+        let shared = shared.clone();
+        // If it panicked, that is in the log, and it tries again.
+        let _ = tokio::task::spawn_blocking(move || shared.state.settle()).await;
     }
 }
 
@@ -210,6 +223,21 @@ fn perform(
             match put {
                 Ok((true, value)) => return json_reply(StatusCode::CREATED, &value),
                 Ok((false, value)) => Ok(value),
+                Err(problem) => Err(problem),
+            }
+        }
+        (
+            Target::One {
+                tenant: "",
+                kind: Kind::Tenant,
+                name,
+            },
+            &Method::DELETE,
+        ) => {
+            let confirm = query.and_then(|query| query.strip_prefix("confirm="));
+            match state.delete_tenant(caller, name, confirm.unwrap_or_default()) {
+                Ok(None) => return answer(StatusCode::NO_CONTENT, ""),
+                Ok(Some(deleting)) => return json_reply(StatusCode::ACCEPTED, &deleting),
                 Err(problem) => Err(problem),
             }
         }

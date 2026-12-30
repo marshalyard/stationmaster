@@ -7,13 +7,19 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use telegraph::access::{Ask, Decision};
-use telegraph::connection::{Claim, Feed, Times};
+use telegraph::connection::{self, Claim, Feed, Times};
+use telegraph::deletion;
 use telegraph::guard::{component, item_id, refused, Entry, Refusals, Rules};
 use telegraph::identity::{Caller, Key, Name, PublicKey, Refused};
 
 use crate::catalog;
 use crate::model::{self, entry, Account, Component, Group, Kind, Model, Refusal, Spec, ADMINS};
-use crate::store::{Edit, Store};
+use crate::store::{Deletion, Edit, Store};
+
+/// The components that keep something of a tenant, and are told when one is deleted.
+const KEEPERS: [&str; 3] = ["goodshed", "pointsman", "signalbox"];
+/// The tenant that is always there.
+const DEFAULT: &str = "default";
 
 /// Why something is not done.
 #[derive(Debug, PartialEq, Eq)]
@@ -68,6 +74,8 @@ struct All {
     refusals: Refusals,
     /// What each connected component should know.
     feeds: BTreeMap<Name, Fed>,
+    /// The tenants that were deleted.
+    deletions: BTreeMap<String, Deletion>,
     key: Arc<Key>,
 }
 
@@ -78,6 +86,34 @@ struct Fed {
 }
 
 impl Fed {
+    fn keeps(&self) -> bool {
+        KEEPERS.contains(&self.component.as_str())
+    }
+
+    /// Whether this component has removed its part of a deleted tenant, or why not yet.
+    fn has_removed(&self, tenant: &str, revision: u64) -> Result<(), String> {
+        let id = deletion::item(tenant, revision)?.id;
+        let seen = self.feed.seen();
+        let why = |all: &[connection::Refusal]| {
+            let found = all.iter().find(|refusal| refusal.id == id);
+            found.map(|refusal| refusal.reason.clone())
+        };
+        if seen.mismatch.is_some() {
+            return Err("it waits until this stationmaster is accepted".into());
+        }
+        if let Some(why) = why(&seen.refused).or_else(|| why(&seen.working)) {
+            return Err(why);
+        }
+        // A report from before the deletion says nothing about it.
+        if seen.revision.is_some_and(|last| last >= revision) {
+            return Ok(());
+        }
+        Err(match seen.connected {
+            true => "it has not answered yet".into(),
+            false => "it is not connected".into(),
+        })
+    }
+
     /// Whether this component needs to know this. It learns of policies only if they have actions that
     /// it decides on.
     fn needs(&self, entry: &Entry) -> bool {
@@ -94,10 +130,20 @@ impl Fed {
 
 impl All {
     fn change(&mut self, who: &str, edits: Vec<Edit>) -> Result<(), String> {
+        self.save(who, edits, None)
+    }
+
+    /// Makes changes, and with `deletes` notes that tenant as deleted and tells of it.
+    fn save(&mut self, who: &str, edits: Vec<Edit>, deletes: Option<&str>) -> Result<(), String> {
+        let noted = match deletes {
+            Some(tenant) => Some((tenant, deletion::item(tenant, 0)?.id.name.parse::<Name>()?)),
+            None => None,
+        };
         let names: Vec<Name> = edits.iter().map(|(name, _)| name.clone()).collect();
         let (rules, old) = (&self.rules, &self.model);
         let mut tried = None;
-        let saved = self.store.save(old, who, edits, |new| {
+        let noted = noted.as_ref().map(|(tenant, name)| (*tenant, name));
+        let saved = self.store.save(old, who, edits, noted, |new| {
             tried = Some(new.clone());
             // Before it is saved, as a policy that cannot be used must not be there.
             names
@@ -115,13 +161,67 @@ impl All {
             }
         };
         let old = std::mem::replace(&mut self.model, new);
-        // Each has its own number, and the last one has the highest.
-        let last = self.store.revision()?;
+        // Each has its own number, and the last one has the highest. That of a deletion follows them.
+        let newest = self.store.revision()?;
+        let last = newest - u64::from(deletes.is_some());
         let first = last + 1 - u64::try_from(names.len()).unwrap_or(last);
         for (name, revision) in names.iter().zip(first..) {
             self.send(name, revision, &old)?;
         }
+        if let Some(tenant) = deletes {
+            let deleted = Deletion {
+                revision: newest,
+                ..Deletion::default()
+            };
+            self.deletions.insert(tenant.into(), deleted);
+            for fed in self.feeds.values().filter(|fed| fed.keeps()) {
+                fed.feed.set(deletion::item(tenant, newest)?)?;
+            }
+        }
         Ok(())
+    }
+
+    /// Notes which components have removed their part, and which tenants are gone with that.
+    fn settle(&mut self) -> Result<(), String> {
+        for (tenant, deleted) in self.deletions.iter_mut().filter(|(_, d)| !d.gone) {
+            let mut is_left = false;
+            for (name, fed) in self.feeds.iter().filter(|(_, fed)| fed.keeps()) {
+                if deleted.removed.contains(name.as_str()) {
+                    continue;
+                }
+                if fed.has_removed(tenant, deleted.revision).is_ok() {
+                    self.store.removed(tenant, name.as_str())?;
+                    deleted.removed.insert(name.as_str().into());
+                } else {
+                    is_left = true;
+                }
+            }
+            if !is_left {
+                self.store.gone(tenant)?;
+                deleted.gone = true;
+            }
+        }
+        Ok(())
+    }
+
+    /// A deleted tenant of which something is still left, and what it waits for.
+    fn deleting(&self, tenant: &str) -> Option<Value> {
+        let deleted = self.deletions.get(tenant).filter(|deleted| !deleted.gone)?;
+        let feeds = self
+            .feeds
+            .iter()
+            .filter(|(name, fed)| fed.keeps() && !deleted.removed.contains(name.as_str()));
+        let waiting: Vec<Value> = feeds
+            .filter_map(|(name, fed)| {
+                let why = fed.has_removed(tenant, deleted.revision).err()?;
+                Some(json!({"component": name, "reason": why}))
+            })
+            .collect();
+        let name = model::name("", Kind::Tenant, tenant).ok()?;
+        Some(
+            json!({"name": name, "revision": deleted.revision, "spec": {},
+            "status": {"state": "deleting", "waiting": waiting}}),
+        )
     }
 
     /// Tells the components of a change that was saved.
@@ -173,6 +273,11 @@ impl All {
                 if fed.needs(&entry) {
                     items.push(entry.item(&known_as, stored.revision)?);
                 }
+            }
+        }
+        if fed.keeps() {
+            for (tenant, deleted) in &self.deletions {
+                items.push(deletion::item(tenant, deleted.revision)?);
             }
         }
         fed.feed = Feed::new(to, key, now, items, times);
@@ -230,8 +335,10 @@ impl State {
             rules: rules.clone(),
             refusals: Refusals::default(),
             feeds: BTreeMap::new(),
+            deletions: BTreeMap::new(),
             key: key.clone(),
         };
+        all.deletions = all.store.deletions()?;
         for (name, stored) in &all.model.0 {
             if let Spec::Component(component) = &stored.spec {
                 all.feeds.insert(name.clone(), all.feed(name, component)?);
@@ -332,19 +439,31 @@ impl State {
         own: &str,
     ) -> Result<Value, Problem> {
         let name = model::name(tenant, kind, own).map_err(wrong)?;
-        let all = self.all();
+        let mut all = self.all();
         all.allowed(caller, &kind.action("Read"), &name)?;
+        if kind == Kind::Tenant && tenant.is_empty() {
+            all.settle().map_err(Problem::Failed)?;
+            if let Some(deleting) = all.deleting(own) {
+                return Ok(deleting);
+            }
+        }
         Ok(all.show(&name).ok_or(Refusal::Missing)?)
     }
 
     pub fn list(&self, caller: &Name, tenant: &str, kind: Kind) -> Result<Value, Problem> {
         let whole = format!("stationmaster:{tenant}:{}", kind.as_str());
         let whole: Name = whole.parse().map_err(wrong)?;
-        let all = self.all();
+        let mut all = self.all();
         all.allowed(caller, &kind.action("Read"), &whole)?;
         let are = |name: &&Name| name.tenant() == tenant && name.kind() == kind.as_str();
         let names = all.model.0.keys().filter(are);
-        Ok(names.filter_map(|name| all.show(name)).collect())
+        let mut shown: Vec<Value> = names.filter_map(|name| all.show(name)).collect();
+        if kind == Kind::Tenant && tenant.is_empty() {
+            all.settle().map_err(Problem::Failed)?;
+            let deleted = all.deletions.keys();
+            shown.extend(deleted.filter_map(|tenant| all.deleting(tenant)));
+        }
+        Ok(shown.into())
     }
 
     pub fn delete(
@@ -357,9 +476,52 @@ impl State {
         let name = model::name(tenant, kind, own).map_err(wrong)?;
         let mut all = self.all();
         all.allowed(caller, &kind.action("Delete"), &name)?;
+        if kind == Kind::Tenant {
+            let problem = "deleting a tenant removes all it has: confirm it with `?confirm=` and \
+                           its name";
+            return Err(wrong(problem.into()));
+        }
         let gone = all.model.check_delete(&name)?;
         let edits = gone.into_iter().map(|name| (name, None)).collect();
         all.change(caller.as_str(), edits).map_err(Problem::Failed)
+    }
+
+    /// Deletes a tenant with all that is in it, and has the components remove what they keep of it.
+    /// `confirm` has to be its name. Gives it as it is while that goes on, or `None` once it is gone.
+    pub fn delete_tenant(
+        &self,
+        caller: &Name,
+        own: &str,
+        confirm: &str,
+    ) -> Result<Option<Value>, Problem> {
+        let name = model::name("", Kind::Tenant, own).map_err(wrong)?;
+        let mut all = self.all();
+        all.allowed(caller, &Kind::Tenant.action("Delete"), &name)?;
+        if confirm != own {
+            let problem = format!("to delete the tenant {own}, confirm it with its name");
+            return Err(wrong(problem));
+        }
+        if own == DEFAULT {
+            let problem = "the tenant default cannot be deleted".into();
+            return Err(Refusal::Conflict(problem).into());
+        }
+        if all.model.0.contains_key(&name) {
+            let gone = all.model.check_delete(&name)?;
+            let edits = gone.into_iter().map(|name| (name, None)).collect();
+            all.save(caller.as_str(), edits, Some(own))
+                .map_err(Problem::Failed)?;
+        } else if !all.deletions.get(own).is_some_and(|d| !d.gone) {
+            return Err(Refusal::Missing.into());
+        }
+        all.settle().map_err(Problem::Failed)?;
+        Ok(all.deleting(own))
+    }
+
+    /// Looks at what the components say of the deletions that go on.
+    pub fn settle(&self) {
+        if let Err(problem) = self.all().settle() {
+            eprintln!("error: {problem}");
+        }
     }
 
     /// The record of changes in a tenant, or of the installation.

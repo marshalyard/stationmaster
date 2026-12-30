@@ -1,5 +1,6 @@
 //! stationmaster: decides who may do what.
 
+use std::io::Write;
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -22,6 +23,7 @@ const USAGE: &str = "usage:
   stationmaster apply -f <file.yaml>
   stationmaster explain --as <caller> [--tenant <tenant>] <action> <resource> [<fact>=<value>...]
   stationmaster accept <component>
+  stationmaster delete tenant <name>
   stationmaster token --for <component>
   stationmaster --version | --help";
 
@@ -46,6 +48,7 @@ fn main() -> ExitCode {
             let client = Client::new(&env)?;
             runtime.block_on(client.accept(component))
         }),
+        ["delete", "tenant", tenant] => delete_tenant(tenant),
         ["token", "--for", component] => token(&env, component).map(|token| println!("{token}")),
         ["key", path] => Key::open(Path::new(path))
             .map(|key| println!("{}", key.public()))
@@ -102,6 +105,25 @@ fn apply(path: &str) -> Result<(), String> {
     let documents = documents(&read(path)?).map_err(|problem| format!("{path}: {problem}"))?;
     let client = Client::new(&env)?;
     runtime()?.block_on(client.apply(documents))
+}
+
+fn delete_tenant(tenant: &str) -> Result<(), String> {
+    let client = Client::new(&env)?;
+    println!(
+        "This removes the tenant {tenant} for good: its accounts, groups, roles and policies, functions,\n\
+         subscriptions, code, waiting events, dead letters and usage. The name cannot be used again."
+    );
+    print!("Type the name of the tenant to go on: ");
+    std::io::stdout()
+        .flush()
+        .map_err(|problem| problem.to_string())?;
+    let mut typed = String::new();
+    std::io::stdin()
+        .read_line(&mut typed)
+        .map_err(|problem| problem.to_string())?;
+    let typed = typed.trim_end_matches(['\r', '\n']);
+    let mut say = |line: String| println!("{line}");
+    runtime()?.block_on(client.delete_tenant(tenant, typed, &mut say))
 }
 
 fn explain(caller: &str, tenant: &str, args: &[&str]) -> Result<(), String> {
