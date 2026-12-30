@@ -136,6 +136,21 @@ async fn it_is_gone_when_every_component_that_keeps_something_is_done() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn it_waits_for_logbook_to_remove_the_lines() {
+    let station = Station::new();
+    ok(&station.apply("kind: Tenant\nname: shop\n"));
+    let logbook = component(&station, "logbook", true).await;
+    assert_eq!(station.send("DELETE", CONFIRMED, &station.ops(), "").0, 202);
+    until("logbook is asked", || {
+        logbook.deletions.wanted() == ["shop"]
+    })
+    .await;
+    assert!(waits_for(&station, "logbook"));
+    logbook.deletions.done("shop");
+    until("it is gone", || shown(&station).0 == 404).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_older_component_holds_it_up_until_its_registration_is_removed() {
     let station = Station::new();
     ok(&station.apply("kind: Tenant\nname: shop\n"));

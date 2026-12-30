@@ -111,7 +111,7 @@ fn delete_tenant(tenant: &str) -> Result<(), String> {
     let client = Client::new(&env)?;
     println!(
         "This removes the tenant {tenant} for good: its accounts, groups, roles and policies, functions,\n\
-         subscriptions, code, waiting events, dead letters and usage. The name cannot be used again."
+         subscriptions, code, waiting events, dead letters, usage and logs. The name cannot be used again."
     );
     print!("Type the name of the tenant to go on: ");
     std::io::stdout()

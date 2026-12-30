@@ -17,7 +17,7 @@ use crate::model::{self, entry, Account, Component, Group, Kind, Model, Refusal,
 use crate::store::{Deletion, Edit, Store};
 
 /// The components that keep something of a tenant, and are told when one is deleted.
-const KEEPERS: [&str; 3] = ["goodshed", "pointsman", "signalbox"];
+const KEEPERS: [&str; 4] = ["goodshed", "logbook", "pointsman", "signalbox"];
 /// The tenant that is always there.
 const DEFAULT: &str = "default";
 
