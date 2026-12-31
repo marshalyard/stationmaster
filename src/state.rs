@@ -10,7 +10,8 @@ use telegraph::access::{Ask, Decision};
 use telegraph::connection::{self, Claim, Feed, Times};
 use telegraph::deletion;
 use telegraph::guard::{component, item_id, refused, Entry, Refusals, Rules};
-use telegraph::identity::{Caller, Key, Name, PublicKey, Refused};
+use telegraph::identity::{Caller, Identity, Key, Name, PublicKey, Refused};
+use telegraph::{error, info};
 
 use crate::catalog;
 use crate::model::{self, entry, Account, Component, Group, Kind, Model, Refusal, Spec, ADMINS};
@@ -296,7 +297,7 @@ impl All {
             return Ok(());
         }
         if let Some(line) = self.refusals.line(&ask, &decision, None) {
-            eprintln!("{line}");
+            info!("{line}");
         }
         Err(Problem::NotAllowed(refused(&ask)))
     }
@@ -350,6 +351,14 @@ impl State {
             name: component("stationmaster")?,
             key,
         })
+    }
+
+    /// Who stationmaster is, for what it signs.
+    pub fn identity(&self) -> Identity {
+        Identity {
+            name: self.name.clone(),
+            key: self.key.clone(),
+        }
     }
 
     /// What components need, to know that something is from here.
@@ -520,7 +529,7 @@ impl State {
     /// Looks at what the components say of the deletions that go on.
     pub fn settle(&self) {
         if let Err(problem) = self.all().settle() {
-            eprintln!("error: {problem}");
+            error!("{problem}");
         }
     }
 

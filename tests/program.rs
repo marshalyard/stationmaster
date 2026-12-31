@@ -2,11 +2,13 @@
 
 mod common;
 
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpListener;
 use std::path::PathBuf;
 use std::process::Command;
 use std::time::Duration;
 
-use telegraph::identity::SHORT;
+use telegraph::identity::{Signer, Signers, SHORT};
 
 use common::*;
 
@@ -239,4 +241,50 @@ fn the_command_line_says_what_is_missing() {
     ok(&station.command(&["check", &station.path("config.yaml")]));
     let example = concat!(env!("CARGO_MANIFEST_DIR"), "/stationmaster.example.yaml");
     ok(&station.command(&["check", example]));
+}
+
+/// The first request that is sent to `listener`: its token, and its body.
+fn received(listener: &TcpListener) -> (String, String) {
+    let mut stream = BufReader::new(listener.accept().unwrap().0);
+    let (mut token, mut length) = (String::new(), 0);
+    let mut line = String::new();
+    while stream.read_line(&mut line).unwrap() > 0 && line != "\r\n" {
+        if let Some(value) = line.strip_prefix("content-length:") {
+            length = value.trim().parse().unwrap();
+        }
+        if let Some(value) = line.strip_prefix("marshalyard-token:") {
+            token = value.trim().into();
+        }
+        line.clear();
+    }
+    let mut body = vec![0; length];
+    stream.read_exact(&mut body).unwrap();
+    let answer = b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n";
+    stream.get_mut().write_all(answer).unwrap();
+    (token, String::from_utf8(body).unwrap())
+}
+
+#[test]
+fn what_stationmaster_says_goes_to_logbook_signed_as_itself() {
+    let logbook = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut station = Station::new();
+    station.stop();
+    let address = logbook.local_addr().unwrap();
+    station.more = format!("logbook: {{ url: 'http://{address}' }}\n");
+    station.start();
+    let (send, sent) = std::sync::mpsc::channel();
+    std::thread::spawn(move || send.send(received(&logbook)));
+    let (token, body) = sent.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert!(body.contains(HERE), "{body}");
+    assert!(body.contains("listening on "), "{body}");
+    // The key that components have in their config is all that logbook needs to know it by.
+    let signers = Signers::new([Signer {
+        name: HERE.parse().unwrap(),
+        key: station.public_key().parse().unwrap(),
+        speaks_for: Vec::new(),
+        longest: SHORT,
+    }]);
+    let audience = "stationmaster::component/logbook".parse().unwrap();
+    let caller = signers.check(&token, &audience).unwrap();
+    assert_eq!(caller.name.as_str(), HERE);
 }

@@ -13,6 +13,7 @@ use http_body_util::{Either, Full};
 use hyper::body::Incoming;
 use serde::de::DeserializeOwned;
 use telegraph::connection::{Stream, CONNECT, REPORT};
+use telegraph::error;
 use telegraph::identity::{self, Name, Refused};
 use telegraph::server::{answer, json as json_reply, operate, read, serve, with, Reply};
 use telegraph::trace::{Context, Kind as SpanKind, Tracer};
@@ -190,7 +191,7 @@ async fn checked(shared: &Arc<Shared>, request: Request<Incoming>) -> Result<Ans
         )
     });
     Ok(whole(work.await.unwrap_or_else(|problem| {
-        eprintln!("error: {problem}");
+        error!("{problem}");
         answer(StatusCode::INTERNAL_SERVER_ERROR, "it failed")
     })))
 }
@@ -269,7 +270,7 @@ fn perform(
             answer(status, &refusal.to_string())
         }
         Err(Problem::Failed(problem)) => {
-            eprintln!("error: {problem}");
+            error!("{problem}");
             answer(StatusCode::INTERNAL_SERVER_ERROR, "it failed")
         }
     }

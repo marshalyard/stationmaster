@@ -5,8 +5,9 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use telegraph::identity::Key;
-use telegraph::process;
+use telegraph::log::{self, Shipper};
 use telegraph::trace::Tracer;
+use telegraph::{info, process, warn};
 use tokio::sync::oneshot;
 
 use stationmaster::client::{documents, question, token, Client};
@@ -144,30 +145,45 @@ async fn serve(config: Config, state: State) -> Result<(), String> {
             .map_err(|error| error.to_string())?,
         None => Tracer::off(),
     };
-    eprintln!("the public key for components is {}", state.public_key());
+    let shipper = match &config.logbook {
+        Some(logbook) => {
+            let me = Some(state.identity());
+            let shipper = Shipper::start(&logbook.url, "stationmaster", me)
+                .map_err(|error| format!("logbook: {error}"))?;
+            log::send_to(shipper.clone());
+            Some(shipper)
+        }
+        None => None,
+    };
+    info!("the public key for components is {}", state.public_key());
     let server = Server::bind(config.listen, state, tracer.clone())
         .await
         .map_err(|error| format!("cannot listen: {error}"))?;
     // Installed before saying we are listening; until then a signal ends the process.
     let (mut hang_up, mut end) = process::signals().map_err(|error| error.to_string())?;
     let address = server.local_addr().map_err(|error| error.to_string())?;
-    eprintln!("listening on {address}");
+    info!("listening on {address}");
     let (stop, stopped) = oneshot::channel::<()>();
     let server = tokio::spawn(server.run_until(async {
         let _ = stopped.await;
     }));
     loop {
         tokio::select! {
-            () = hang_up.asked() => eprintln!("a change of the config needs a restart"),
+            () = hang_up.asked() => warn!("a change of the config needs a restart"),
             () = end.asked() => break,
         }
     }
-    eprintln!("stopping");
+    info!("stopping");
     let _ = stop.send(());
     let finish = async {
         let _ = server.await;
-        // After the last spans have ended.
-        tracer.flush().await;
+        // After the last spans have ended and the last lines were written.
+        let lines = async {
+            if let Some(shipper) = &shipper {
+                shipper.flush().await;
+            }
+        };
+        tokio::join!(tracer.flush(), lines);
     };
     end.finish(finish, "cutting off requests that still run")
         .await;

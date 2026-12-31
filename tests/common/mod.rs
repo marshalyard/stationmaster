@@ -18,6 +18,8 @@ pub struct Station {
     pub directory: tempfile::TempDir,
     pub child: Option<Child>,
     pub address: String,
+    /// Further sections of the config, from the next start on.
+    pub more: String,
 }
 
 impl Station {
@@ -33,6 +35,7 @@ impl Station {
             directory,
             child: None,
             address: String::new(),
+            more: String::new(),
         };
         let key = ok(&station.command(&["key", &station.path("ops.key")]));
         let added = station.command(&[
@@ -54,8 +57,9 @@ impl Station {
     /// Listens where components already look for it.
     pub fn start_at(&mut self, address: &str) {
         let config = format!(
-            "server: {{ listen: '{address}' }}\nstorage: {{ path: '{}' }}\n",
-            self.path("data")
+            "server: {{ listen: '{address}' }}\nstorage: {{ path: '{}' }}\n{}",
+            self.path("data"),
+            self.more
         );
         std::fs::write(self.path("config.yaml"), config).unwrap();
         let log = self.directory.path().join("log");

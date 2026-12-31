@@ -4,6 +4,9 @@ server:
   listen: 127.0.0.1:8060        # default 0.0.0.0:8060
 storage:
   path: ./target/storage        # default /var/lib/stationmaster; holds the database
+# Off unless set. Where stationmaster's own lines go, besides standard error.
+# logbook:
+#   url: http://localhost:8030
 # Off unless set. A span for each request goes to an OpenTelemetry collector, as OTLP over HTTP in JSON.
 # tracing:
 #   endpoint: http://collector:4318/v1/traces

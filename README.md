@@ -208,6 +208,17 @@ Each needs a permission, such as `stationmaster:PutGroup` on `stationmaster:shop
 | `stationmaster_revision` | the number of the last change |
 | `stationmaster_spans_total` | spans that were `exported` or `dropped`, when tracing is on |
 
+## Logs
+
+With `logbook:` set, what stationmaster says on standard error goes to [logbook](https://github.com/marshalyard/logbook)
+too, about `stationmaster::component/stationmaster`.
+
+```yaml
+logbook: { url: http://logbook:8030 }
+```
+
+It signs the lines with its own key, which logbook has as `stationmaster.public_key`; that takes logbook 0.8 or newer.
+
 ## Plan
 
 1. People sign in with OpenID Connect, and can assume a role.
