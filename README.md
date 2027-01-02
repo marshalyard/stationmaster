@@ -82,6 +82,7 @@ installation.
   `admin` and `developer` may, and `viewer` may only pull.
 - **Reading logs** needs `logbook:SearchLines` on what wrote them, which `admin` and `developer` have. It is not
   named `Read…`, so that `viewer`, which may read everything else, does not have it.
+- **Giving a customer an API key** needs `gatehouse:PutKey`, which `admin` has and `developer` does not.
 - **Making something public** needs `gatehouse:OpenRoute`, which `admin` has and `developer` does not. Webhooks to
   addresses outside the platform need `signalbox:OpenOutside`, which only operators have.
 - **An older tenant keeps its policies.** `admin` covers every action there is, also new ones. Add what is missing to
@@ -93,6 +94,7 @@ installation.
   | `developer` | version 0.4 | `signalbox:Read*`, `gatehouse:CallRoute`, `gatehouse:PutRoute`, `gatehouse:ReadRoute`, `gatehouse:DeleteRoute` |
   | `developer` | from before logbook | `logbook:SearchLines` |
   | `developer` | from before version 0.9 | `gatehouse:SendToChannel`, for subscriptions that send to a browser |
+  | `developer` | from before version 0.10 | `gatehouse:ReadKey` |
   | `viewer` | version 0.3 | `goodshed:PullImage` |
 
 - **The name of a tenant** is up to 63 lowercase letters and digits, with `-` between them. A tenant from before

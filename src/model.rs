@@ -400,7 +400,7 @@ impl Model {
                 // outside need more than `pointsman:*`, which only operators have.
                 "actions": ["gatehouse:CallRoute", "gatehouse:PutRoute",
                             "gatehouse:ReadRoute", "gatehouse:DeleteRoute",
-                            "gatehouse:SendToChannel",
+                            "gatehouse:SendToChannel", "gatehouse:ReadKey",
                             "goodshed:*", "logbook:SearchLines", "pointsman:*", "roundhouse:*",
                             "signalbox:Read*", "stationmaster:Read*", "stationmaster:Explain",
                             "stationmaster:PassRole"]}]),

@@ -231,6 +231,18 @@ fn the_ready_made_policies_give_what_they_say() {
             "gatehouse:billing:route/orders",
             [false; 3],
         ),
+        // Lets someone in who is not of this tenant.
+        (
+            "gatehouse:PutKey",
+            "gatehouse:shop:key/acme",
+            [true, false, false],
+        ),
+        (
+            "gatehouse:DeleteKey",
+            "gatehouse:shop:key/acme",
+            [true, false, false],
+        ),
+        ("gatehouse:ReadKey", "gatehouse:shop:key/acme", [true; 3]),
         // Makes something public.
         ("gatehouse:OpenRoute", ROUTE, [true, false, false]),
         (
