@@ -5,12 +5,13 @@ use telegraph::access::Statement;
 
 /// The component that owns a resource names its actions. signalbox checks those that change what is
 /// declared, and the owner checks the others.
-const ACTIONS: [&str; 60] = [
+const ACTIONS: [&str; 61] = [
     "gatehouse:CallRoute",
     "gatehouse:PutRoute",
     "gatehouse:OpenRoute",
     "gatehouse:ReadRoute",
     "gatehouse:DeleteRoute",
+    "gatehouse:SendToChannel",
     "gatehouse:PutHost",
     "gatehouse:ReadHost",
     "gatehouse:DeleteHost",

@@ -225,6 +225,12 @@ fn the_ready_made_policies_give_what_they_say() {
         ("gatehouse:PutRoute", ROUTE, [true, true, false]),
         ("gatehouse:DeleteRoute", ROUTE, [true, true, false]),
         ("gatehouse:ReadRoute", ROUTE, [true; 3]),
+        ("gatehouse:SendToChannel", ROUTE, [true, true, false]),
+        (
+            "gatehouse:SendToChannel",
+            "gatehouse:billing:route/orders",
+            [false; 3],
+        ),
         // Makes something public.
         ("gatehouse:OpenRoute", ROUTE, [true, false, false]),
         (

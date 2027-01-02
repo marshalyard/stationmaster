@@ -92,6 +92,7 @@ installation.
   | `developer` | version 0.3 | `goodshed:*` |
   | `developer` | version 0.4 | `signalbox:Read*`, `gatehouse:CallRoute`, `gatehouse:PutRoute`, `gatehouse:ReadRoute`, `gatehouse:DeleteRoute` |
   | `developer` | from before logbook | `logbook:SearchLines` |
+  | `developer` | from before version 0.9 | `gatehouse:SendToChannel`, for subscriptions that send to a browser |
   | `viewer` | version 0.3 | `goodshed:PullImage` |
 
 - **The name of a tenant** is up to 63 lowercase letters and digits, with `-` between them. A tenant from before
